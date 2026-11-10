@@ -17,7 +17,6 @@
 </script>
 <style>
   body { font-family: Onest, system-ui, sans-serif; background: #0d1118; color: #e8ecf4; overscroll-behavior-x: none; }
-  /* Название приложения: курсив с мягким градиентом */
   .brand { font-family: "Playfair Display", Georgia, serif; font-style: italic; font-weight: 700; letter-spacing: -.01em;
     background: linear-gradient(100deg, #f1f4ff 10%, #8b9bff 90%); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .scene { perspective: 1400px; }
@@ -31,8 +30,10 @@
   .out-left { transform: translateX(-120%) rotate(-12deg); opacity: 0; }
   .out-right { transform: translateX(120%) rotate(12deg); opacity: 0; }
   .in-new { animation: appear .35s ease; }
+  .shake { animation: shake .35s; }
   @keyframes appear { from { transform: scale(.94); opacity: 0; } to { transform: none; opacity: 1; } }
-  @media (prefers-reduced-motion: reduce) { .card3d, .wrap { transition: none; } .in-new { animation: none; } }
+  @keyframes shake { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+  @media (prefers-reduced-motion: reduce) { .card3d, .wrap { transition: none; } .in-new, .shake { animation: none; } }
   :focus-visible { outline: 2px solid #8b9bff; outline-offset: 2px; }
 </style>
 </head>
@@ -68,48 +69,77 @@
   </div>
 </div>
 
+<!-- Диалог подтверждения (вместо confirm, который в приложении не работает) и всплывающее сообщение -->
+<div id="dlg" class="hidden fixed inset-0 z-[60] bg-black/70 items-center justify-center p-4">
+  <div class="bg-panel border border-line rounded-2xl p-5 w-full max-w-sm">
+    <p id="dlgText" class="mb-5"></p>
+    <div class="flex gap-3">
+      <button id="dlgNo" class="flex-1 border border-line rounded-xl py-2.5 hover:border-accent transition">Отмена</button>
+      <button id="dlgOk" class="flex-1 bg-accent text-ink font-bold rounded-xl py-2.5 hover:brightness-110 transition">Да</button>
+    </div>
+  </div>
+</div>
+<div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] bg-panel border border-accent/50 rounded-xl px-4 py-3 text-sm max-w-[90vw] text-center"></div>
+
 <script>
 'use strict';
 
-/* ============ НАСТРОЙКА: адрес вашего Worker (после деплоя) ============ */
+/* ============ НАСТРОЙКИ ============ */
 const API_URL = 'https://flashcards-api.delovo1.workers.dev';
+const PAIRS = 6;          // пар в одном раунде «Сопоставления»
+const MAX_ROUNDS = 5;     // максимум раундов
+const TEST_WORDS = 12;    // слов в режиме «Тест»
 
 /* ============ СОСТОЯНИЕ ============ */
 const S = {
   token: localStorage.getItem('fc.token'),
-  me: null, topics: [], pub: [], q: '', users: [], newToken: null,
-  view: 'topics',          // topics | public | admin | study | done
-  back: 'topics',          // куда вернуться из режима учёбы
-  deck: null, queue: [], total: 0, mode: 'cards', flipped: false, busy: false, checked: null,
-  modalId: null,
-  offline: false         // true — нет связи с сервером, работаем по сохранённой копии
+  me: null,                  // { id, login, role: 'guest'|'user'|'admin', ...профиль }
+  topics: [], pub: [], q: '', users: [], tmpPw: null, other: null,
+  view: 'topics',            // topics | public | profile | admin | user | study | done
+  deck: null, kind: 'cards', plan: [], stage: 0, words: [], score: null, single: false,
+  mode: 'cards', queue: [], total: 0, flipped: false, busy: false, checked: null, m: null,
+  modalId: null, modalHist: false, offline: false
 };
 const $ = s => document.querySelector(s);
 const app = $('#app');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fail = e => alert(e.message || 'Ошибка');
-function plural(n) { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? 'слово' : (a >= 2 && a <= 4 && (b < 12 || b > 14)) ? 'слова' : 'слов'; }
-function shuffle(arr) { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+const plural = n => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? 'слово' : (a >= 2 && a <= 4 && (b < 12 || b > 14)) ? 'слова' : 'слов'; };
+const shuffle = arr => { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const norm = s => s.toLowerCase().replace(/[’`]/g, "'").replace(/[.!?,]+$/, '').replace(/\s+/g, ' ').trim();
+const fmtDate = ts => ts ? new Date(ts).toLocaleDateString('ru-RU') : '';
+const isGuest = () => S.me && S.me.role === 'guest';
 
-/* ============ ЛОКАЛЬНАЯ КОПИЯ (для режима без интернета) ============ */
+/* ============ ДИАЛОГИ И СООБЩЕНИЯ ============ */
+function ask(text, okLabel = 'Да') {
+  return new Promise(res => {
+    const d = $('#dlg');
+    $('#dlgText').textContent = text; $('#dlgOk').textContent = okLabel;
+    d.classList.remove('hidden'); d.classList.add('flex');
+    const close = v => { d.classList.add('hidden'); d.classList.remove('flex'); res(v); };
+    $('#dlgOk').onclick = () => close(true); $('#dlgNo').onclick = () => close(false);
+  });
+}
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), 3500);
+}
+const fail = e => toast(e.message || 'Ошибка');
+
+/* ============ ЛОКАЛЬНАЯ КОПИЯ (режим без интернета) ============ */
 const CACHE_KEY = 'fc.cache';
-function saveCache() { try { localStorage.setItem(CACHE_KEY, JSON.stringify({ me: S.me, topics: S.topics })); } catch (e) {} }
+function saveCache() { if (S.me && !isGuest()) try { localStorage.setItem(CACHE_KEY, JSON.stringify({ me: S.me, topics: S.topics })); } catch (e) {} }
 function loadCache() {
-  try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); return c && c.me && Array.isArray(c.topics) ? c : null; }
-  catch (e) { return null; }
+  try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); return c && c.me && Array.isArray(c.topics) ? c : null; } catch (e) { return null; }
 }
 
 /* ============ ЗАПРОСЫ К СЕРВЕРУ ============ */
 async function api(path, method = 'GET', body, o = {}) {
   if (S.offline) throw new Error('Нет сети. Это действие доступно только онлайн.');
-  const opts = {
-    method,
-    headers: { Authorization: 'Bearer ' + S.token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined
-  };
-  // Нестабильная сеть: запросы на чтение пробуем до 3 раз, каждый с таймаутом 12 с.
-  // Запросы на запись не повторяем, чтобы не создать дубли.
+  const headers = body ? { 'Content-Type': 'application/json' } : {};
+  if (S.token) headers.Authorization = 'Bearer ' + S.token;
+  const opts = { method, headers, body: body ? JSON.stringify(body) : undefined };
+  // Чтение пробуем до 3 раз с таймаутом; запись не повторяем, чтобы не создать дубли
   let r;
   for (let i = 0; i < (o.tries ?? (method === 'GET' ? 3 : 1)) && !r; i++) {
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), o.timeout ?? 12000);
@@ -119,53 +149,72 @@ async function api(path, method = 'GET', body, o = {}) {
   }
   if (!r) throw new Error('Нет связи с сервером. Проверьте интернет или VPN.');
   const data = await r.json().catch(() => ({}));
-  if (r.status === 401) { logout(); throw new Error(data.error || 'Нужен вход'); }
+  if (r.status === 401 && S.token && !o.auth) { logout(); throw new Error(data.error || 'Нужен вход'); }
   if (!r.ok) throw new Error(data.error || 'Ошибка ' + r.status);
   return data;
 }
-function logout() { localStorage.removeItem('fc.token'); localStorage.removeItem(CACHE_KEY); S.token = null; S.me = null; S.offline = false; renderLogin(); }
-
-/* ============ ВХОД ============ */
-function renderLogin(msg = '') {
-  app.innerHTML = `
-    <div class="max-w-sm mx-auto pt-20">
-      <h1 class="brand text-5xl mb-2 pb-1">Карточки</h1>
-      <p class="text-slate-400 mb-6">Введите токен, который вам выдали.</p>
-      <form id="loginForm" class="flex flex-col gap-3">
-        <input id="tok" type="password" placeholder="Токен" autocomplete="off" required class="bg-panel border border-line rounded-xl px-4 py-3 outline-none focus:border-accent">
-        <button class="bg-accent text-ink font-bold rounded-xl py-3 hover:brightness-110 transition">Войти</button>
-      </form>
-      <p class="text-red-400 text-sm mt-3">${esc(msg)}</p>
-    </div>`;
-  $('#loginForm').onsubmit = async e => {
-    e.preventDefault();
-    S.token = $('#tok').value.trim();
-    try {
-      S.me = await api('/api/me');
-      localStorage.setItem('fc.token', S.token);
-      S.topics = await api('/api/topics'); saveCache();
-      history.replaceState({ v: 'topics' }, ''); showView('topics');
-    } catch (err) { S.token = null; renderLogin(err.message === 'Failed to fetch' ? 'Нет связи с сервером' : err.message); }
-  };
+function logout() {
+  if (S.token) fetch(API_URL + '/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + S.token } }).catch(() => {});
+  ['fc.token', 'fc.guest', CACHE_KEY].forEach(k => localStorage.removeItem(k));
+  Object.assign(S, { token: null, me: null, topics: [], offline: false });
+  renderLogin();
 }
 
+/* ============ ВХОД, РЕГИСТРАЦИЯ, ГОСТЬ ============ */
+function renderLogin(msg = '', tab = 'in') {
+  const reg = tab === 'reg';
+  const tb = (k, l) => `<button data-t="${k}" class="flex-1 rounded-lg py-2 text-sm font-bold ${tab === k ? 'bg-accent text-ink' : 'text-slate-400 hover:text-white'}">${l}</button>`;
+  app.innerHTML = `
+    <div class="max-w-sm mx-auto pt-14">
+      <h1 class="brand text-5xl mb-2 pb-1">Карточки</h1>
+      <p class="text-slate-400 mb-6">Учите английские слова карточками.</p>
+      <div class="flex gap-1 bg-panel border border-line rounded-xl p-1 mb-4">${tb('in', 'Вход')}${tb('reg', 'Регистрация')}</div>
+      <form id="loginForm" class="flex flex-col gap-3">
+        <input id="lg" type="text" placeholder="Логин" autocomplete="username" autocapitalize="off" maxlength="20" required class="bg-panel border border-line rounded-xl px-4 py-3 outline-none focus:border-accent">
+        <input id="pw" type="password" placeholder="Пароль" autocomplete="${reg ? 'new-password' : 'current-password'}" maxlength="72" required class="bg-panel border border-line rounded-xl px-4 py-3 outline-none focus:border-accent">
+        <button class="bg-accent text-ink font-bold rounded-xl py-3 hover:brightness-110 transition disabled:opacity-50">${reg ? 'Зарегистрироваться' : 'Войти'}</button>
+      </form>
+      <p id="lgErr" class="text-red-400 text-sm mt-3 min-h-[1.25rem]">${esc(msg)}</p>
+      ${reg ? '<p class="text-xs text-slate-500 leading-relaxed">Логин: 3–20 символов (латиница, цифры, _). Пароль: от 6 символов. Если забудете пароль, админ сможет его сбросить.</p>' : ''}
+      <button id="guest" class="mt-6 w-full border border-line rounded-xl py-3 text-slate-300 hover:border-accent hover:text-accent transition">Продолжить как гость</button>
+      <p class="text-xs text-slate-500 mt-2 text-center">Гость может учить публичные группы, но не может создавать свои.</p>
+    </div>`;
+  app.querySelectorAll('[data-t]').forEach(b => b.onclick = () => renderLogin('', b.dataset.t));
+  $('#guest').onclick = enterGuest;
+  $('#loginForm').onsubmit = async e => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    try {
+      const r = await api(reg ? '/api/register' : '/api/login', 'POST', { login: $('#lg').value.trim(), password: $('#pw').value }, { auth: true });
+      S.token = r.token; localStorage.setItem('fc.token', r.token); localStorage.removeItem('fc.guest');
+      await enter();
+    } catch (err) { $('#lgErr').textContent = err.message; btn.disabled = false; }
+  };
+}
+async function enter() {
+  S.offline = false;
+  S.me = await api('/api/me');
+  S.topics = await api('/api/topics');
+  saveCache();
+  history.replaceState({ v: 'topics' }, ''); showView('topics');
+}
+function enterGuest() {
+  localStorage.setItem('fc.guest', '1');
+  Object.assign(S, { token: null, me: { id: null, login: 'Гость', role: 'guest' }, topics: [] });
+  history.replaceState({ v: 'public' }, ''); showView('public');
+}
 async function boot() {
-  if (!S.token) return renderLogin();
+  if (!S.token) return localStorage.getItem('fc.guest') ? enterGuest() : renderLogin();
   S.offline = false;
   try {
-    // Быстрая проверка связи: одна попытка, 7 секунд
     S.me = await api('/api/me', 'GET', undefined, { tries: 1, timeout: 7000 });
     S.topics = await api('/api/topics', 'GET', undefined, { tries: 1, timeout: 7000 });
     saveCache();
     history.replaceState({ v: 'topics' }, ''); showView('topics');
   } catch (e) {
-    if (!S.token) return;                      // токен отозван — уже показан экран входа
+    if (!S.token) return;                      // сессия истекла — уже показан вход
     const c = loadCache();
-    if (c) {                                   // нет сети, но есть сохранённая копия
-      S.me = c.me; S.topics = c.topics; S.offline = true;
-      history.replaceState({ v: 'topics' }, ''); showView('topics');
-      return;
-    }
+    if (c) { S.me = c.me; S.topics = c.topics; S.offline = true; history.replaceState({ v: 'topics' }, ''); showView('topics'); return; }
     app.innerHTML = `<div class="text-center pt-24"><p class="text-slate-400 mb-4">Не удалось связаться с сервером.</p>
       <button id="retry" class="bg-accent text-ink font-bold rounded-xl px-6 py-3">Повторить</button></div>`;
     $('#retry').onclick = boot;
@@ -173,49 +222,50 @@ async function boot() {
 }
 
 /* ============ КАРКАС И НАВИГАЦИЯ ============ */
+const TAB_LABELS = { topics: 'Мои', public: 'Публичные', profile: 'Профиль', admin: 'Админ' };
+const tabKeys = () => !S.me ? [] : isGuest() ? ['public'] : ['topics', 'public', 'profile', ...(S.me.role === 'admin' ? ['admin'] : [])];
+
 function shell(inner) {
-  const tabs = [['topics', 'Мои'], ['public', 'Публичные'], ...(S.me.role === 'admin' ? [['admin', 'Админ']] : [])]
-    .map(([k, l]) => `<button data-tab="${k}" class="flex-1 rounded-lg py-2 text-sm font-bold ${S.view === k ? 'bg-accent text-ink' : 'text-slate-400 hover:text-white'}">${l}</button>`).join('');
+  const tabs = tabKeys().map(k => `<button data-tab="${k}" class="flex-1 rounded-lg py-2 text-sm font-bold ${S.view === k ? 'bg-accent text-ink' : 'text-slate-400 hover:text-white'}">${TAB_LABELS[k]}</button>`).join('');
   app.innerHTML = `
     <header class="flex items-center justify-between gap-3 mb-5">
       <h1 class="brand text-4xl pb-1">Карточки</h1>
-      <div class="flex items-center gap-3 text-sm text-slate-400"><span>${esc(S.me.name)}</span><button id="logout" class="hover:text-white">Выйти</button></div>
+      <div class="flex items-center gap-3 text-sm text-slate-400"><span>${esc(S.me.login)}</span><button id="logout" class="hover:text-white">${isGuest() ? 'Войти' : 'Выйти'}</button></div>
     </header>${S.offline ? `<div class="bg-amber-500/15 border border-amber-500/40 text-amber-200 rounded-xl px-4 py-3 mb-4 text-sm flex items-center justify-between gap-3"><span>Нет сети: можно учить свои темы. Редактирование и публичные группы недоступны.</span><button id="goOnline" class="font-bold underline shrink-0">Повторить</button></div>` : ''}
     <nav class="flex gap-1 bg-panel border border-line rounded-xl p-1 mb-6">${tabs}</nav><div id="pane">${inner}</div>`;
-  $('#logout').onclick = logout;
+  $('#logout').onclick = isGuest() ? () => renderLogin() : logout;
   if (S.offline) $('#goOnline').onclick = boot;
   app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => goTab(b.dataset.tab));
 }
-const tabKeys = () => ['topics', 'public', ...(S.me && S.me.role === 'admin' ? ['admin'] : [])];
 /** Переход пользователем: добавляем запись в историю, чтобы «Назад» вернул сюда */
-function goTab(v) {
-  if (v !== S.view) history.pushState({ v }, '');
-  showView(v);
-}
+function goTab(v) { if (v !== S.view) history.pushState({ v }, ''); showView(v); }
 /** Показ раздела без изменения истории */
 function showView(v) {
-  // Направление анимации: вправо, если новый раздел правее текущего
   const keys = tabKeys(), from = keys.indexOf(S.view);
   const dir = from >= 0 && v !== S.view ? (keys.indexOf(v) > from ? 1 : -1) : 0;
   S.view = v; S.busy = false;
-  if (v === 'topics') renderTopics();
-  else if (v === 'public') { renderPublic(); loadPublic(); }
-  else renderAdmin();
+  ({ topics: renderTopics, public: () => { renderPublic(); loadPublic(); }, profile: renderProfile, admin: renderAdmin }[v] || renderTopics)();
   const pane = $('#pane');
   if (dir && pane && !matchMedia('(prefers-reduced-motion: reduce)').matches)
-    pane.animate([{ transform: `translateX(${dir * 48}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }],
-                 { duration: 220, easing: 'ease-out' });
+    pane.animate([{ transform: `translateX(${dir * 48}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 220, easing: 'ease-out' });
 }
+function goBack() { history.back(); }
 
-/* Системная кнопка/жест «Назад» (и в приложении, и в браузере): закрывает окно слов,
-   выходит из тренировки в раздел, а из первого раздела — уже из приложения */
+/* Системное «Назад»: закрывает окно слов, выходит из тренировки/профиля в раздел */
 window.addEventListener('popstate', e => {
   if (!S.me) return;
   let v = (e.state && e.state.v) || 'topics';
   if (S.modalId) closeModal(true);
-  if (!tabKeys().includes(v)) { v = 'topics'; history.replaceState({ v }, ''); }
+  if (v === 'user' && S.other) { S.view = 'user'; return renderUser(); }   // назад из тренировки на странице профиля
+  const keys = tabKeys();
+  if (!keys.includes(v)) { v = keys[0]; history.replaceState({ v }, ''); }
   showView(v);
 });
+
+/* ============ КНОПКИ РЕЖИМОВ ============ */
+const PLAY = [['cards', 'Учить'], ['type', 'Писать'], ['match', 'Сопоставить'], ['test', 'Тест']];
+const playBtns = (id, off) => PLAY.map(([k, l], i) => `<button data-play="${k}" data-id="${id}" ${off ? 'disabled' : ''}
+  class="${i === 0 ? 'bg-accent text-ink' : 'border border-accent/60 text-accent hover:bg-accent/10'} font-bold rounded-xl py-2.5 hover:brightness-110 transition disabled:opacity-30">${l}</button>`).join('');
 
 /* ============ МОИ ТЕМЫ ============ */
 function renderTopics() {
@@ -227,10 +277,10 @@ function renderTopics() {
         <div><h3 class="text-lg font-bold leading-snug">${esc(t.name)}</h3><p class="text-slate-400 text-sm">${t.cards.length} ${plural(t.cards.length)}</p></div>
         <button data-del="${t.id}" ${off} class="text-slate-500 hover:text-red-400 text-sm disabled:opacity-30">Удалить</button>
       </div>
-      <label class="flex items-center gap-2 text-sm text-slate-400 cursor-pointer"><input type="checkbox" data-pub="${t.id}" ${off} ${t.isPublic ? 'checked' : ''}> Публичная (видна всем)</label>
+      ${t.isCopy ? '<p class="text-xs text-slate-500">Копия публичной группы: сделать её публичной нельзя.</p>'
+        : `<label class="flex items-center gap-2 text-sm text-slate-400 cursor-pointer"><input type="checkbox" data-pub="${t.id}" ${off} ${t.isPublic ? 'checked' : ''}> Публичная (видна всем)</label>`}
       <div class="grid grid-cols-2 gap-2 mt-auto">
-        <button data-learn="${t.id}" ${t.cards.length ? '' : 'disabled'} class="bg-accent text-ink font-bold rounded-xl py-2.5 hover:brightness-110 transition disabled:opacity-30">Учить</button>
-        <button data-type="${t.id}" ${t.cards.length ? '' : 'disabled'} class="border border-accent/60 text-accent font-bold rounded-xl py-2.5 hover:bg-accent/10 transition disabled:opacity-30">Писать</button>
+        ${playBtns(t.id, !t.cards.length)}
         <button data-addwords="${t.id}" ${off} class="col-span-2 border border-line rounded-xl py-2.5 hover:border-accent hover:text-accent transition disabled:opacity-30">Добавить слова</button>
       </div>
     </li>`).join('');
@@ -247,8 +297,7 @@ function renderTopics() {
     try { S.topics.push(await api('/api/topics', 'POST', { name: $('#topicName').value })); renderTopics(); } catch (err) { fail(err); }
   };
   const byId = id => S.topics.find(t => t.id === id);
-  app.querySelectorAll('[data-learn]').forEach(b => b.onclick = () => startStudy(byId(b.dataset.learn), 'cards', 'topics'));
-  app.querySelectorAll('[data-type]').forEach(b => b.onclick = () => startStudy(byId(b.dataset.type), 'type', 'topics'));
+  app.querySelectorAll('[data-play]').forEach(b => b.onclick = () => startStudy(byId(b.dataset.id), b.dataset.play));
   app.querySelectorAll('[data-addwords]').forEach(b => b.onclick = () => openModal(b.dataset.addwords));
   app.querySelectorAll('[data-pub]').forEach(c => c.onchange = async () => {
     try { await api('/api/topics/' + c.dataset.pub, 'PATCH', { isPublic: c.checked }); byId(c.dataset.pub).isPublic = c.checked; }
@@ -256,30 +305,52 @@ function renderTopics() {
   });
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
     const t = byId(b.dataset.del);
-    if (!confirm(`Удалить тему «${t.name}» вместе со словами?`)) return;
+    if (!await ask(`Удалить тему «${t.name}» вместе со словами?`, 'Удалить')) return;
     try { await api('/api/topics/' + t.id, 'DELETE'); S.topics = S.topics.filter(x => x.id !== t.id); renderTopics(); } catch (err) { fail(err); }
   });
 }
 
-/* ============ ПУБЛИЧНЫЕ (с поиском) ============ */
+/* ============ ПУБЛИЧНЫЕ ГРУППЫ ============ */
+function pubCards(list, empty) {
+  const admin = S.me.role === 'admin';
+  return list.length ? list.map(t => `
+    <li class="bg-panel border border-line rounded-2xl p-5 flex flex-col gap-3">
+      <div><h3 class="text-lg font-bold leading-snug">${esc(t.name)}</h3>
+        <p class="text-slate-400 text-sm">Автор: <button data-act="author" data-login="${esc(t.author)}" class="underline decoration-dotted hover:text-white">${esc(t.author)}</button>, ${t.count} ${plural(t.count)}</p></div>
+      <div class="grid grid-cols-2 gap-2 mt-auto">
+        ${playBtns(t.id, false)}
+        ${isGuest() ? '' : `<button data-act="copy" data-id="${t.id}" class="col-span-2 border border-line rounded-xl py-2.5 hover:border-accent hover:text-accent transition disabled:opacity-40">Копировать себе</button>`}
+        ${admin ? `<button data-act="unpub" data-id="${t.id}" class="col-span-2 border border-line rounded-xl py-2 text-sm text-slate-400 hover:text-red-400">Снять с публикации</button>` : ''}
+      </div>
+    </li>`).join('') : `<li class="sm:col-span-2 text-slate-400 border border-dashed border-line rounded-2xl p-8 text-center">${empty}</li>`;
+}
+function bindPub(el, reload) {
+  el.onclick = async e => {
+    const b = e.target.closest('button[data-act],button[data-play]'); if (!b) return;
+    const id = b.dataset.id, act = b.dataset.act;
+    try {
+      if (b.dataset.play) startStudy(await api('/api/public/' + id), b.dataset.play);
+      else if (act === 'author') openUser(b.dataset.login);
+      else if (act === 'copy') { S.topics.push(await api('/api/public/' + id + '/copy', 'POST')); saveCache(); b.textContent = 'Скопировано'; b.disabled = true; }
+      else if (act === 'unpub' && await ask('Снять группу с публикации? У автора она останется, но пропадёт из публичных.', 'Снять')) {
+        await api('/api/admin/topics/' + id + '/unpublish', 'POST'); toast('Группа снята с публикации'); reload();
+      }
+    } catch (err) { fail(err); }
+  };
+}
 function renderPublic() {
   shell(`
+    ${isGuest() ? `<div class="bg-panel border border-line rounded-xl px-4 py-3 mb-4 text-sm text-slate-300 flex items-center justify-between gap-3">
+      <span>Вы вошли как гость: можно учить публичные группы. Чтобы создавать свои и копировать, зарегистрируйтесь.</span>
+      <button id="toReg" class="font-bold text-accent shrink-0">Регистрация</button></div>` : ''}
     <input id="search" type="search" placeholder="Поиск по названию или автору" value="${esc(S.q)}" autocomplete="off"
       class="w-full bg-panel border border-line rounded-xl px-4 py-3 outline-none focus:border-accent mb-5">
     <ul id="pubList" class="grid grid-cols-1 sm:grid-cols-2 gap-4"></ul>`);
+  if (isGuest()) $('#toReg').onclick = () => renderLogin('', 'reg');
   fillPublic();
   let timer;
-  $('#search').oninput = e => { S.q = e.target.value; clearTimeout(timer); timer = setTimeout(loadPublic, 300); };   // пауза 300 мс
-  $('#pubList').onclick = async e => {
-    const b = e.target.closest('button[data-act]'); if (!b) return;
-    const id = b.dataset.id, act = b.dataset.act;
-    try {
-      if (act === 'learn' || act === 'type') { const d = await api('/api/public/' + id); startStudy(d, act === 'learn' ? 'cards' : 'type', 'public'); }
-      else if (act === 'copy') { S.topics.push(await api('/api/public/' + id + '/copy', 'POST')); b.textContent = 'Скопировано'; b.disabled = true; }
-      else if (act === 'hide') { await api('/api/admin/topics/' + id, 'PATCH', { hidden: b.dataset.v === '1' }); loadPublic(); }
-      else if (act === 'del' && confirm('Удалить группу у всех?')) { await api('/api/topics/' + id, 'DELETE'); S.topics = S.topics.filter(t => t.id !== id); loadPublic(); }
-    } catch (err) { fail(err); }
-  };
+  $('#search').oninput = e => { S.q = e.target.value; clearTimeout(timer); timer = setTimeout(loadPublic, 300); };
+  bindPub($('#pubList'), loadPublic);
 }
 async function loadPublic() {
   try { S.pub = await api('/api/public?q=' + encodeURIComponent(S.q)); }
@@ -292,20 +363,61 @@ async function loadPublic() {
   }
   if (S.view === 'public') fillPublic();
 }
-function fillPublic() {
-  const admin = S.me.role === 'admin';
-  $('#pubList').innerHTML = S.pub.length ? S.pub.map(t => `
-    <li class="bg-panel border border-line rounded-2xl p-5 flex flex-col gap-3 ${t.hidden ? 'opacity-50' : ''}">
-      <div><h3 class="text-lg font-bold leading-snug">${esc(t.name)}</h3>
-        <p class="text-slate-400 text-sm">Автор: ${esc(t.author)}, ${t.count} ${plural(t.count)}${t.hidden ? ', скрыта' : ''}</p></div>
-      <div class="grid grid-cols-2 gap-2 mt-auto">
-        <button data-act="learn" data-id="${t.id}" class="bg-accent text-ink font-bold rounded-xl py-2.5 hover:brightness-110 transition">Учить</button>
-        <button data-act="type" data-id="${t.id}" class="border border-accent/60 text-accent font-bold rounded-xl py-2.5 hover:bg-accent/10 transition">Писать</button>
-        <button data-act="copy" data-id="${t.id}" class="col-span-2 border border-line rounded-xl py-2.5 hover:border-accent hover:text-accent transition disabled:opacity-40">Копировать себе</button>
-        ${admin ? `<button data-act="hide" data-id="${t.id}" data-v="${t.hidden ? 0 : 1}" class="border border-line rounded-xl py-2 text-sm text-slate-400 hover:text-white">${t.hidden ? 'Показать' : 'Скрыть'}</button>
-                   <button data-act="del" data-id="${t.id}" class="border border-line rounded-xl py-2 text-sm text-slate-400 hover:text-red-400">Удалить</button>` : ''}
+function fillPublic() { $('#pubList').innerHTML = pubCards(S.pub, S.q ? 'Ничего не найдено.' : 'Публичных групп пока нет.'); }
+
+/* ============ ПРОФИЛЬ ДРУГОГО ПОЛЬЗОВАТЕЛЯ ============ */
+async function openUser(login, refresh) {
+  if (isGuest()) return toast('Профили доступны зарегистрированным пользователям');
+  try { S.other = await api('/api/users/' + encodeURIComponent(login)); } catch (e) { return fail(e); }
+  if (!refresh) history.pushState({ v: 'user' }, '');
+  S.view = 'user'; renderUser();
+}
+function renderUser() {
+  const u = S.other;
+  const row = (l, v) => v ? `<p class="text-sm"><span class="text-slate-500">${l}:</span> ${esc(v)}</p>` : '';
+  app.innerHTML = `
+    <button id="back" class="text-slate-400 hover:text-white transition mb-5">← Назад</button>
+    <h1 class="font-word text-4xl font-bold mb-1">${esc(u.login)}</h1>
+    ${u.private ? '<p class="text-slate-400 mt-4">Этот пользователь закрыл свой профиль.</p>' : `
+      <p class="text-slate-500 text-sm mb-4">С нами с ${fmtDate(u.joined)}</p>
+      <div class="bg-panel border border-line rounded-2xl p-5 mb-6 flex flex-col gap-2">
+        ${u.about ? `<p class="whitespace-pre-wrap">${esc(u.about)}</p>` : ''}${row('GitHub', u.github)}${row('Связь', u.contact)}
+        ${!u.about && !u.github && !u.contact ? '<p class="text-slate-500 text-sm">Пользователь пока ничего о себе не рассказал.</p>' : ''}
       </div>
-    </li>`).join('') : `<li class="sm:col-span-2 text-slate-400 border border-dashed border-line rounded-2xl p-8 text-center">${S.q ? 'Ничего не найдено.' : 'Публичных групп пока нет.'}</li>`;
+      <h2 class="text-lg font-bold mb-3">Публичные группы</h2>
+      <ul id="userPub" class="grid grid-cols-1 sm:grid-cols-2 gap-4">${pubCards(u.topics, 'Публичных групп нет.')}</ul>`}`;
+  $('#back').onclick = goBack;
+  if ($('#userPub')) bindPub($('#userPub'), () => openUser(u.login, true));
+}
+
+/* ============ МОЙ ПРОФИЛЬ ============ */
+function renderProfile() {
+  const u = S.me, inp = 'bg-panel border border-line rounded-xl px-4 py-3 outline-none focus:border-accent w-full mt-1';
+  shell(`
+    <p class="text-slate-400 text-sm mb-5">Вы с нами с ${fmtDate(u.joined)}. Все поля необязательны.</p>
+    <form id="profForm" class="flex flex-col gap-4 mb-8">
+      <label class="text-sm text-slate-400">О себе<textarea id="pAbout" rows="3" maxlength="300" class="${inp}">${esc(u.about || '')}</textarea></label>
+      <label class="text-sm text-slate-400">GitHub<input id="pGit" maxlength="60" value="${esc(u.github || '')}" placeholder="например, Delovo1" class="${inp}"></label>
+      <label class="text-sm text-slate-400">Способ связи<input id="pCon" maxlength="80" value="${esc(u.contact || '')}" placeholder="например, @telegram" class="${inp}"></label>
+      <label class="flex items-center gap-2 text-sm text-slate-300 cursor-pointer"><input id="pPub" type="checkbox" ${u.profilePublic ? 'checked' : ''}> Профиль виден другим пользователям</label>
+      <button class="bg-accent text-ink font-bold rounded-xl py-3 hover:brightness-110 transition">Сохранить</button>
+    </form>
+    ${u.role === 'admin' ? '<p class="text-sm text-slate-500">Пароль админа задаётся секретом ADMIN_TOKEN в Cloudflare.</p>' : `
+    <form id="pwForm" class="flex flex-col gap-3">
+      <h3 class="font-bold">Сменить пароль</h3>
+      <input id="pwOld" type="password" placeholder="Текущий пароль" autocomplete="current-password" maxlength="72" required class="${inp} mt-0">
+      <input id="pwNew" type="password" placeholder="Новый пароль (от 6 символов)" autocomplete="new-password" maxlength="72" required class="${inp} mt-0">
+      <button class="border border-line rounded-xl py-3 hover:border-accent hover:text-accent transition">Сменить пароль</button>
+    </form>`}`);
+  $('#profForm').onsubmit = async e => {
+    e.preventDefault();
+    const d = { about: $('#pAbout').value.trim(), github: $('#pGit').value.trim(), contact: $('#pCon').value.trim(), profilePublic: $('#pPub').checked };
+    try { await api('/api/profile', 'PATCH', d); Object.assign(S.me, d); saveCache(); toast('Профиль сохранён'); } catch (err) { fail(err); }
+  };
+  if ($('#pwForm')) $('#pwForm').onsubmit = async e => {
+    e.preventDefault();
+    try { await api('/api/password', 'POST', { oldPassword: $('#pwOld').value, newPassword: $('#pwNew').value }); e.target.reset(); toast('Пароль изменён'); } catch (err) { fail(err); }
+  };
 }
 
 /* ============ АДМИН ============ */
@@ -321,46 +433,66 @@ async function renderAdmin() {
   }
   if (S.view !== 'admin') return;
   $('#adm').outerHTML = `<div id="adm">
-    <form id="userForm" class="flex flex-col sm:flex-row gap-3 mb-5">
-      <input id="userName" type="text" placeholder="Имя человека" maxlength="40" required class="flex-1 bg-panel border border-line rounded-xl px-4 py-3 outline-none focus:border-accent">
-      <button class="bg-accent text-ink font-bold rounded-xl px-6 py-3 hover:brightness-110 transition">Выдать токен</button>
-    </form>
-    ${S.newToken ? `<div class="bg-panel border border-accent rounded-2xl p-4 mb-5"><p class="text-sm text-slate-400 mb-1">Токен для «${esc(S.newToken.name)}» показан один раз. Скопируйте и отправьте человеку:</p>
-      <code class="block break-all text-accent select-all">${esc(S.newToken.token)}</code></div>` : ''}
+    ${S.tmpPw ? `<div class="bg-panel border border-accent rounded-2xl p-4 mb-5"><p class="text-sm text-slate-400 mb-1">Новый пароль для «${esc(S.tmpPw.login)}» показан один раз. Отправьте его человеку:</p>
+      <code class="block break-all text-accent select-all">${esc(S.tmpPw.password)}</code></div>` : ''}
+    <p class="text-sm text-slate-500 mb-3">Пользователей: ${S.users.length}. Пароли хранятся только в виде хэша, их нельзя посмотреть, но можно сбросить.</p>
     <ul class="divide-y divide-line bg-panel border border-line rounded-2xl">${S.users.map(u => `
       <li class="flex items-center justify-between gap-3 px-4 py-3">
-        <span class="${u.revoked ? 'line-through text-slate-500' : ''}">${esc(u.name)} <span class="text-slate-500 text-sm">${u.role === 'admin' ? 'админ' : u.revoked ? 'отозван' : ''}</span></span>
-        ${u.role !== 'admin' && !u.revoked ? `<button data-rev="${u.id}" class="text-sm text-slate-400 hover:text-red-400">Отозвать</button>` : ''}
+        <div class="min-w-0"><div class="font-bold truncate">${esc(u.login)} <span class="text-xs font-normal text-slate-500">${u.role === 'admin' ? 'админ' : ''}</span></div>
+          <div class="text-xs text-slate-500">с ${fmtDate(u.created)}</div></div>
+        ${u.role === 'admin' ? '' : `<div class="flex gap-4 text-sm shrink-0">
+          <button data-reset="${u.id}" class="text-slate-400 hover:text-white">Сбросить пароль</button>
+          <button data-delu="${u.id}" class="text-slate-400 hover:text-red-400">Удалить</button></div>`}
       </li>`).join('')}</ul></div>`;
-  $('#userForm').onsubmit = async e => {
-    e.preventDefault();
-    try { S.newToken = await api('/api/admin/users', 'POST', { name: $('#userName').value }); renderAdmin(); } catch (err) { fail(err); }
-  };
-  app.querySelectorAll('[data-rev]').forEach(b => b.onclick = async () => {
-    if (!confirm('Отозвать токен? Человек потеряет доступ.')) return;
-    try { await api('/api/admin/users/' + b.dataset.rev, 'DELETE'); S.newToken = null; renderAdmin(); } catch (err) { fail(err); }
+  const byId = id => S.users.find(u => u.id === id);
+  app.querySelectorAll('[data-reset]').forEach(b => b.onclick = async () => {
+    const u = byId(b.dataset.reset);
+    if (!await ask(`Сбросить пароль для «${u.login}»? Старый перестанет работать.`, 'Сбросить')) return;
+    try { const r = await api(`/api/admin/users/${u.id}/reset`, 'POST', {}); S.tmpPw = { login: u.login, password: r.password }; renderAdmin(); } catch (err) { fail(err); }
+  });
+  app.querySelectorAll('[data-delu]').forEach(b => b.onclick = async () => {
+    const u = byId(b.dataset.delu);
+    if (!await ask(`Удалить аккаунт «${u.login}» вместе со всеми его группами и словами?`, 'Удалить')) return;
+    try { await api('/api/admin/users/' + u.id, 'DELETE'); S.tmpPw = null; renderAdmin(); } catch (err) { fail(err); }
   });
 }
 
-/* ============ УЧЁБА ============ */
-function startStudy(deck, mode, back) {
+/* ============ ТРЕНИРОВКА: СТАРТ И ЭТАПЫ ============ */
+/** kind: cards | type | match | test (test = сопоставление, письмо и карточки подряд) */
+function startStudy(deck, kind) {
   if (!deck || !deck.cards.length) return;
   const wasStudy = S.view === 'study' || S.view === 'done';
-  Object.assign(S, { deck, mode, back, queue: shuffle(deck.cards), total: deck.cards.length, flipped: false, busy: false, checked: null, view: 'study' });
-  // Тренировка — отдельная запись в истории; при повторе («Повторить снова») запись заменяем
+  const test = kind === 'test', pool = shuffle(deck.cards);
+  Object.assign(S, {
+    deck, kind, single: test, view: 'study', busy: false, stage: -1,
+    plan: test ? ['match', 'type', 'cards'] : [kind],
+    words: test ? pool.slice(0, TEST_WORDS) : kind === 'match' ? pool.slice(0, PAIRS * MAX_ROUNDS) : pool,
+    score: { match: { ok: 0, total: 0 }, type: { ok: 0, total: 0 }, cards: { ok: 0, total: 0 } }
+  });
+  // Тренировка — отдельная запись в истории; при повторе запись заменяем
   if (wasStudy) history.replaceState({ v: 'study' }, ''); else history.pushState({ v: 'study' }, '');
+  nextStage();
+}
+function nextStage() {
+  S.stage++; S.busy = false; S.flipped = false; S.checked = null;
+  if (S.stage >= S.plan.length) { S.view = 'done'; return renderDone(); }
+  S.mode = S.plan[S.stage];
+  if (S.mode === 'match') return startMatch();
+  S.queue = shuffle(S.words); S.total = S.queue.length;
   renderStudy();
 }
-function goBack() { history.back(); }
+const STAGE_NAMES = { match: 'сопоставление', type: 'письмо', cards: 'карточки' };
+const stageLabel = () => S.plan.length > 1 ? ` · этап ${S.stage + 1} из ${S.plan.length}: ${STAGE_NAMES[S.mode]}` : '';
+const pct = () => Math.round(((S.total - S.queue.length) / S.total) * 100);
+function bar(percent) { return `<div class="h-1.5 bg-line rounded-full overflow-hidden mb-2"><div class="h-full bg-accent transition-all duration-500" style="width:${percent}%"></div></div>`; }
 function header(percent) {
   return `<div class="flex items-center justify-between mb-3">
       <button id="back" class="text-slate-400 hover:text-white transition">← Назад к темам</button>
       <span class="text-sm text-slate-400">Осталось слов: <b class="text-white">${S.queue.length}</b> из ${S.total}</span></div>
-    <div class="h-1.5 bg-line rounded-full overflow-hidden mb-2"><div class="h-full bg-accent transition-all duration-500" style="width:${percent}%"></div></div>
-    <p class="text-slate-500 text-sm mb-6">${esc(S.deck.name)}</p>`;
+    ${bar(percent)}<p class="text-slate-500 text-sm mb-6">${esc(S.deck.name)}${stageLabel()}</p>`;
 }
-const pct = () => Math.round(((S.total - S.queue.length) / S.total) * 100);
 
+/* ---------- Карточки: свайпы ---------- */
 function renderStudy() {
   if (S.mode === 'type') return renderType();
   const card = S.queue[0];
@@ -380,8 +512,6 @@ function renderStudy() {
   $('#back').onclick = goBack;
   bindDrag();
 }
-
-/** Перетаскивание карточки: вправо — «Знаю», влево — «Не знаю», короткое касание — перевернуть */
 function bindDrag() {
   const scene = $('#scene'), wrap = $('#wrap'), yes = $('#hintYes'), no = $('#hintNo');
   let x0 = 0, dx = 0, t0 = 0, drag = false;
@@ -390,7 +520,7 @@ function bindDrag() {
     if (S.busy) return;
     drag = true; x0 = e.clientX; dx = 0; t0 = Date.now();
     scene.setPointerCapture(e.pointerId);
-    wrap.classList.remove('in-new'); wrap.style.transition = 'none';   // карточка идёт за пальцем без задержки
+    wrap.classList.remove('in-new'); wrap.style.transition = 'none';
   });
   scene.addEventListener('pointermove', e => {
     if (!drag) return;
@@ -402,33 +532,30 @@ function bindDrag() {
   scene.addEventListener('pointerup', e => {
     if (!drag) return;
     drag = false;
-    // Берём координату в момент отпускания: у быстрых коротких свайпов почти нет промежуточных событий
-    dx = e.clientX - x0;
-    const dist = Math.abs(dx), speed = dist / Math.max(1, Date.now() - t0);   // скорость, px/мс
-    if (dist < 10) { reset(); flipCard(); }                                    // тап
-    else if (dist > 45 || (dist > 20 && speed > 0.3)) { reset(); answer(dx > 0); }   // длинный свайп или быстрый щелчок
-    else reset();                                                              // не дотянули — на место
+    dx = e.clientX - x0;     // координата отпускания: у быстрых свайпов мало промежуточных событий
+    const dist = Math.abs(dx), speed = dist / Math.max(1, Date.now() - t0);
+    if (dist < 10) { reset(); flipCard(); }
+    else if (dist > 45 || (dist > 20 && speed > 0.3)) { reset(); answer(dx > 0); }
+    else reset();
   });
   scene.addEventListener('pointercancel', () => { drag = false; reset(); });
 }
-function flipCard() {
-  if (S.busy) return;
-  S.flipped = !S.flipped;
-  $('#card3d').classList.toggle('flipped', S.flipped);
-}
+function flipCard() { if (S.busy) return; S.flipped = !S.flipped; $('#card3d').classList.toggle('flipped', S.flipped); }
 function answer(known) {
-  if (S.busy || S.view !== 'study') return;
+  if (S.busy || S.view !== 'study' || S.mode !== 'cards') return;
   S.busy = true;
   $('#wrap').classList.remove('in-new'); $('#wrap').classList.add(known ? 'out-right' : 'out-left');
   setTimeout(() => {
+    if (S.view !== 'study' || S.mode !== 'cards') return;
     const cur = S.queue.shift();
-    if (!known) S.queue.push(cur);                 // «Не знаю» — в конец очереди
+    if (S.single) { S.score.cards.total++; if (known) S.score.cards.ok++; }   // в тесте один проход без повторов
+    else if (!known) S.queue.push(cur);                                      // «Не знаю» — в конец очереди
     S.flipped = false; S.busy = false;
-    if (!S.queue.length) { S.view = 'done'; renderDone(); } else renderStudy();
+    if (!S.queue.length) nextStage(); else renderStudy();
   }, 320);
 }
 
-/* Режим «впиши английское слово» */
+/* ---------- Письмо: впиши английское слово ---------- */
 function renderType() {
   const card = S.queue[0], res = S.checked;
   const fb = !res ? '' : res.ok ? `<p class="text-emerald-400 font-bold mt-4">Верно!</p>`
@@ -459,21 +586,87 @@ function checkTyped(giveUp) {
 }
 function nextTyped() {
   const cur = S.queue.shift();
-  if (!S.checked.ok) S.queue.push(cur);
+  if (S.single) { S.score.type.total++; if (S.checked.ok) S.score.type.ok++; }
+  else if (!S.checked.ok) S.queue.push(cur);
   S.checked = null;
-  if (!S.queue.length) { S.view = 'done'; renderDone(); } else renderType();
+  if (!S.queue.length) nextStage(); else renderType();
 }
 
+/* ---------- Сопоставление: до 5 раундов по 6 пар ---------- */
+function startMatch() {
+  const w = S.words, rounds = [];
+  for (let i = 0; i < w.length && rounds.length < MAX_ROUNDS; i += PAIRS) rounds.push(w.slice(i, i + PAIRS));
+  const last = rounds[rounds.length - 1];      // слишком короткий последний раунд добираем словами из других
+  if (rounds.length > 1 && last.length < 3) last.push(...shuffle(w.filter(x => !last.includes(x))).slice(0, 3 - last.length));
+  S.m = { rounds, r: 0, missed: new Set() };
+  newRound();
+}
+function newRound() {
+  const c = S.m.rounds[S.m.r];
+  Object.assign(S.m, { left: shuffle(c), right: shuffle(c), matched: new Set(), sel: null, bad: null });
+  S.busy = false; renderMatch();
+}
+function renderMatch() {
+  const m = S.m, all = m.rounds.reduce((a, r) => a + r.length, 0);
+  const done = m.rounds.slice(0, m.r).reduce((a, r) => a + r.length, 0) + m.matched.size;
+  const item = (c, side, text) => {
+    const sel = m.sel && m.sel.side === side && m.sel.id === c.id, bad = m.bad && m.bad.some(b => b.side === side && b.id === c.id);
+    const cls = m.matched.has(c.id) ? 'border-emerald-500/60 text-emerald-400 opacity-40 pointer-events-none'
+      : bad ? 'border-red-500 text-red-400 shake' : sel ? 'border-accent bg-accent/10' : 'border-line hover:border-accent/60';
+    return `<button data-side="${side}" data-id="${c.id}" class="w-full min-h-[56px] bg-panel border-2 rounded-xl px-3 py-2 font-bold break-words transition ${cls}">${esc(text)}</button>`;
+  };
+  const col = (t, items) => `<div class="flex flex-col gap-3"><p class="text-xs uppercase tracking-wider text-slate-500 text-center">${t}</p>${items}</div>`;
+  app.innerHTML = `
+    <div class="flex items-center justify-between mb-3">
+      <button id="back" class="text-slate-400 hover:text-white transition">← Назад к темам</button>
+      <span class="text-sm text-slate-400">Раунд <b class="text-white">${m.r + 1}</b> из ${m.rounds.length}</span></div>
+    ${bar(Math.round(done / all * 100))}<p class="text-slate-500 text-sm mb-5">${esc(S.deck.name)}${stageLabel()}</p>
+    <div class="grid grid-cols-2 gap-3">
+      ${col('Английский', m.left.map(c => item(c, 'l', c.en)).join(''))}
+      ${col('Перевод', m.right.map(c => item(c, 'r', c.ru)).join(''))}
+    </div>
+    <p class="text-center text-sm text-slate-500 mt-6">Выберите две карточки, которые составляют пару.</p>`;
+  $('#back').onclick = goBack;
+  app.querySelectorAll('[data-side]').forEach(b => b.onclick = () => pickMatch(b.dataset.side, b.dataset.id));
+}
+function pickMatch(side, id) {
+  const m = S.m;
+  if (S.busy || m.matched.has(id)) return;
+  if (!m.sel || m.sel.side === side) { m.sel = { side, id }; return renderMatch(); }
+  const a = m.sel, alive = () => S.view === 'study' && S.mode === 'match' && S.m === m;
+  if (a.id === id) {                              // пара найдена
+    m.matched.add(id); m.sel = null;
+    S.score.match.total++; if (!m.missed.has(id)) S.score.match.ok++;   // считаем пары, найденные с первой попытки
+    renderMatch();
+    if (m.matched.size === m.rounds[m.r].length) {
+      S.busy = true;
+      setTimeout(() => { if (!alive()) return; S.busy = false; if (m.r + 1 < m.rounds.length) { m.r++; newRound(); } else nextStage(); }, 600);
+    }
+  } else {                                        // ошибка: подсветка и сброс выбора
+    m.missed.add(a.id); m.missed.add(id); m.bad = [a, { side, id }]; S.busy = true; renderMatch();
+    setTimeout(() => { if (!alive()) return; m.bad = null; m.sel = null; S.busy = false; renderMatch(); }, 450);
+  }
+}
+
+/* ---------- Итог ---------- */
 function renderDone() {
+  const sc = S.score, line = (n, s) => s.total ? `<li class="flex justify-between gap-6"><span class="text-slate-400">${n}</span><b>${s.ok} из ${s.total}</b></li>` : '';
+  let body = `Тема «${esc(S.deck.name)}»: пройдено ${S.words.length} ${plural(S.words.length)}.`;
+  if (S.kind === 'match') body = `Пар найдено с первой попытки: <b>${sc.match.ok} из ${sc.match.total}</b>.`;
+  if (S.kind === 'test') {
+    const ok = sc.match.ok + sc.type.ok + sc.cards.ok, total = sc.match.total + sc.type.total + sc.cards.total;
+    body = `<ul class="max-w-xs mx-auto my-4 flex flex-col gap-2 text-left">${line('Сопоставление', sc.match)}${line('Письмо', sc.type)}${line('Карточки («знаю»)', sc.cards)}</ul>
+      <p class="font-bold text-xl">Итого: ${total ? Math.round(ok / total * 100) : 0}%</p>`;
+  }
   app.innerHTML = `
     <div class="text-center py-16 sm:py-24">
       <div class="mx-auto w-24 h-24 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-5xl mb-6 in-new">✓</div>
-      <h1 class="font-word text-4xl sm:text-5xl font-bold">Тренировка завершена</h1>
-      <p class="text-slate-400 mt-3">Тема «${esc(S.deck.name)}»: выучено ${S.total} ${plural(S.total)}.</p>
+      <h1 class="font-word text-4xl sm:text-5xl font-bold">${S.kind === 'test' ? 'Тест завершён' : 'Тренировка завершена'}</h1>
+      <div class="text-slate-400 mt-3">${body}</div>
       <div class="flex flex-col sm:flex-row gap-3 justify-center mt-10">
         <button id="again" class="bg-accent text-ink font-bold rounded-xl px-8 py-3 hover:brightness-110 transition">Повторить снова</button>
         <button id="home" class="border border-line rounded-xl px-8 py-3 hover:border-accent hover:text-accent transition">На главную</button></div></div>`;
-  $('#again').onclick = () => startStudy(S.deck, S.mode, S.back);
+  $('#again').onclick = () => startStudy(S.deck, S.kind);
   $('#home').onclick = goBack;
 }
 
@@ -492,7 +685,7 @@ function openModal(id) {
 }
 function closeModal(fromPop) {
   modal.classList.add('hidden'); modal.classList.remove('flex'); S.modalId = null;
-  if (S.modalHist) { S.modalHist = false; if (!fromPop) history.back(); }   // «Назад» обновит список тем сам
+  if (S.modalHist) { S.modalHist = false; if (!fromPop) history.back(); }
 }
 function renderWordList() {
   saveCache();
@@ -504,14 +697,14 @@ function renderWordList() {
     try { await api('/api/cards/' + b.dataset.rm, 'DELETE'); t.cards = t.cards.filter(c => c.id !== b.dataset.rm); renderWordList(); } catch (e) { fail(e); }
   });
 }
+/** Переключение вкладок окна. Фокус в поля не ставим: иначе при открытии вылезает клавиатура */
 function showTab(which) {
   const bulk = which === 'bulk';
   $('#paneOne').classList.toggle('hidden', bulk); $('#paneBulk').classList.toggle('hidden', !bulk);
   $('#tabOne').className = 'flex-1 rounded-lg py-2 text-sm font-bold ' + (bulk ? 'text-slate-400 hover:text-white' : 'bg-accent text-ink');
   $('#tabBulk').className = 'flex-1 rounded-lg py-2 text-sm font-bold ' + (bulk ? 'bg-accent text-ink' : 'text-slate-400 hover:text-white');
-  hint(''); (bulk ? $('#bulkText') : inEn).focus();
+  hint('');
 }
-/** Отправка слов на сервер: пропускает повторы, шлёт пачками по 400 */
 async function addWords(pairs) {
   const t = curTopic(), have = new Set(t.cards.map(c => c.en.toLowerCase())), fresh = [];
   let dup = 0;
@@ -531,9 +724,8 @@ async function addWord() {
     hint(r.dup ? 'Такое слово уже есть.' : 'Добавлено: ' + en);
     inEn.value = inRu.value = '';
   } catch (e) { hint(e.message); }
-  inEn.focus();                                     // сразу вводим следующее слово
+  inEn.focus();                                     // после добавления сразу вводим следующее слово
 }
-/** Разбор списка: строки «слово - перевод» или JSON */
 function parseBulk(text) {
   const pairs = [], bad = [], t = text.trim();
   const push = (en, ru, src) => { en = String(en ?? '').trim(); ru = String(ru ?? '').trim(); if (en && ru) pairs.push({ en, ru }); else bad.push(src); };
@@ -562,7 +754,7 @@ async function importBulk() {
   const { pairs, bad } = parseBulk(text);
   try {
     const r = await addWords(pairs);
-    $('#bulkText').value = bad.join('\n');          // остаются только нераспознанные строки
+    $('#bulkText').value = bad.join('\n');
     hint(`Добавлено: ${r.added}` + (r.dup ? `, повторов пропущено: ${r.dup}` : '') + (bad.length ? `, не распознано: ${bad.length} (оставлены в поле)` : ''));
   } catch (e) { hint(e.message); }
 }
@@ -572,7 +764,7 @@ modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
 inEn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); inRu.focus(); } });
 inRu.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWord(); } });
 
-/* ============ КЛАВИАТУРА И ЗАПУСК ============ */
+/* ============ КЛАВИАТУРА, СВАЙП МЕЖДУ РАЗДЕЛАМИ, ЗАПУСК ============ */
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && S.modalId) return closeModal();
   if (S.view !== 'study' || S.mode !== 'cards' || S.modalId) return;
@@ -580,15 +772,12 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowLeft') answer(false);
   else if (e.key === 'ArrowRight') answer(true);
 });
-/* ============ СВАЙП МЕЖДУ РАЗДЕЛАМИ («Мои» / «Публичные» / «Админ») ============ */
+
 let sx = 0, sy = 0, st = 0, swipeOk = false;
 document.addEventListener('touchstart', e => {
   const t = e.touches[0];
   sx = t.clientX; sy = t.clientY; st = Date.now();
-  // Свайп работает на экранах с разделами, не в окне слов и не в полях ввода.
-  // От самого края экрана не считаем: там системный жест «Назад».
-  swipeOk = e.touches.length === 1 && tabKeys && S.me && ['topics', 'public', 'admin'].includes(S.view)
-    && !S.modalId && sx > 20 && sx < innerWidth - 20
+  swipeOk = e.touches.length === 1 && tabKeys().includes(S.view) && !S.modalId && sx > 20 && sx < innerWidth - 20
     && !e.target.closest('input, textarea, select');
 }, { passive: true });
 document.addEventListener('touchcancel', () => { swipeOk = false; }, { passive: true });
@@ -596,18 +785,13 @@ document.addEventListener('touchend', e => {
   if (!swipeOk) return;
   swipeOk = false;
   const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
-  // Нужен явный горизонтальный жест: достаточно длинный, быстрый и не вертикальная прокрутка
   if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5 || Date.now() - st > 700) return;
   const keys = tabKeys(), j = keys.indexOf(S.view) + (dx < 0 ? 1 : -1);
   if (j >= 0 && j < keys.length) goTab(keys[j]);
 }, { passive: true });
 
-// Когда связь вернулась, сами пробуем загрузить свежие данные (если пользователь не в тренировке)
 window.addEventListener('online', () => { if (S.offline && S.me && tabKeys().includes(S.view) && !S.modalId) boot(); });
-
-// Service Worker: сайт и шрифты сохраняются на телефоне, поэтому приложение открывается и без сети
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-
 boot();
 </script>
 </body>
