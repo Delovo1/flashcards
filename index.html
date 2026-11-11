@@ -56,12 +56,13 @@
         <input id="inEn" type="text" placeholder="English" autocomplete="off" autocapitalize="off" class="bg-ink border border-line rounded-xl px-4 py-3 outline-none focus:border-accent">
         <input id="inRu" type="text" placeholder="Русский перевод" autocomplete="off" class="bg-ink border border-line rounded-xl px-4 py-3 outline-none focus:border-accent">
       </div>
+      <input id="inEx" type="text" maxlength="100" placeholder="Пример употребления (необязательно, до 100 символов)" autocomplete="off" class="mt-3 w-full bg-ink border border-line rounded-xl px-4 py-3 outline-none focus:border-accent">
       <button id="btnAdd" class="mt-3 w-full bg-accent text-ink font-bold rounded-xl py-3 hover:brightness-110 transition">Добавить</button>
     </div>
     <div id="paneBulk" class="hidden">
-      <textarea id="bulkText" rows="6" spellcheck="false" placeholder="realize - осознавать&#10;mess up - косячить&#10;figure out - разобраться"
+      <textarea id="bulkText" rows="6" spellcheck="false" placeholder="realize - осознавать // I realize it now&#10;mess up - косячить&#10;figure out - разобраться"
         class="w-full bg-ink border border-line rounded-xl px-4 py-3 outline-none focus:border-accent font-mono text-sm resize-y"></textarea>
-      <p class="text-xs text-slate-500 mt-2 leading-relaxed">Одна строка — одно слово: <code class="text-slate-300">english - перевод</code>. Разделитель: « - », «—», «:», «=», «|», «;» или Tab. Подойдёт и JSON-массив: <code class="text-slate-300">[["go","идти"], {"en":"run","ru":"бежать"}]</code>. Повторы пропускаются.</p>
+      <p class="text-xs text-slate-500 mt-2 leading-relaxed">Одна строка — одно слово: <code class="text-slate-300">english - перевод</code>. Разделитель: « - », «—», «:», «=», «|», «;» или Tab. Подойдёт и JSON-массив: <code class="text-slate-300">[["go","идти"], {"en":"run","ru":"бежать"}]</code>. Пример (необязательно) добавьте после « // »: <code class="text-slate-300">go - идти // I go home</code>. Повторы пропускаются.</p>
       <button id="btnImport" class="mt-3 w-full bg-accent text-ink font-bold rounded-xl py-3 hover:brightness-110 transition">Добавить все</button>
     </div>
     <p id="modalHint" class="text-sm text-slate-500 mt-3 min-h-[1.25rem]"></p>
@@ -89,6 +90,9 @@ const API_URL = 'https://flashcards-api.delovo1.workers.dev';
 const PAIRS = 6;          // пар в одном раунде «Сопоставления»
 const MAX_ROUNDS = 5;     // максимум раундов
 const TEST_WORDS = 12;    // слов в режиме «Тест»
+const TEST_ROUND = 4;     // пар в одном задании-сопоставлении внутри теста
+const MIN_PUBLISH = 10;   // минимум слов для публикации группы
+const MAX_EXAMPLE = 100;  // длина примера употребления
 
 /* ============ СОСТОЯНИЕ ============ */
 const S = {
@@ -278,6 +282,7 @@ function renderTopics() {
         <button data-del="${t.id}" ${off} class="text-slate-500 hover:text-red-400 text-sm disabled:opacity-30">Удалить</button>
       </div>
       ${t.isCopy ? '<p class="text-xs text-slate-500">Копия публичной группы: сделать её публичной нельзя.</p>'
+        : (t.cards.length < MIN_PUBLISH && !t.isPublic) ? `<p class="text-xs text-slate-500">Чтобы сделать группу публичной, нужно минимум ${MIN_PUBLISH} слов (сейчас ${t.cards.length}).</p>`
         : `<label class="flex items-center gap-2 text-sm text-slate-400 cursor-pointer"><input type="checkbox" data-pub="${t.id}" ${off} ${t.isPublic ? 'checked' : ''}> Публичная (видна всем)</label>`}
       <div class="grid grid-cols-2 gap-2 mt-auto">
         ${playBtns(t.id, !t.cards.length)}
@@ -319,7 +324,9 @@ function pubCards(list, empty) {
         <p class="text-slate-400 text-sm">Автор: <button data-act="author" data-login="${esc(t.author)}" class="underline decoration-dotted hover:text-white">${esc(t.author)}</button>, ${t.count} ${plural(t.count)}</p></div>
       <div class="grid grid-cols-2 gap-2 mt-auto">
         ${playBtns(t.id, false)}
-        ${isGuest() ? '' : `<button data-act="copy" data-id="${t.id}" class="col-span-2 border border-line rounded-xl py-2.5 hover:border-accent hover:text-accent transition disabled:opacity-40">Копировать себе</button>`}
+        ${isGuest() ? '' : t.author.toLowerCase() === S.me.login.toLowerCase()
+          ? '<p class="col-span-2 text-center text-xs text-slate-500 py-2">Это ваша группа</p>'
+          : `<button data-act="copy" data-id="${t.id}" class="col-span-2 border border-line rounded-xl py-2.5 hover:border-accent hover:text-accent transition disabled:opacity-40">Копировать себе</button>`}
         ${admin ? `<button data-act="unpub" data-id="${t.id}" class="col-span-2 border border-line rounded-xl py-2 text-sm text-slate-400 hover:text-red-400">Снять с публикации</button>` : ''}
       </div>
     </li>`).join('') : `<li class="sm:col-span-2 text-slate-400 border border-dashed border-line rounded-2xl p-8 text-center">${empty}</li>`;
@@ -380,6 +387,7 @@ function renderUser() {
     <h1 class="font-word text-4xl font-bold mb-1">${esc(u.login)}</h1>
     ${u.private ? '<p class="text-slate-400 mt-4">Этот пользователь закрыл свой профиль.</p>' : `
       <p class="text-slate-500 text-sm mb-4">С нами с ${fmtDate(u.joined)}</p>
+      ${u.closed ? '<p class="text-xs text-amber-300 mb-3">Профиль закрыт владельцем: вы видите его как админ.</p>' : ''}
       <div class="bg-panel border border-line rounded-2xl p-5 mb-6 flex flex-col gap-2">
         ${u.about ? `<p class="whitespace-pre-wrap">${esc(u.about)}</p>` : ''}${row('GitHub', u.github)}${row('Связь', u.contact)}
         ${!u.about && !u.github && !u.contact ? '<p class="text-slate-500 text-sm">Пользователь пока ничего о себе не рассказал.</p>' : ''}
@@ -393,6 +401,7 @@ function renderUser() {
 /* ============ МОЙ ПРОФИЛЬ ============ */
 function renderProfile() {
   const u = S.me, inp = 'bg-panel border border-line rounded-xl px-4 py-3 outline-none focus:border-accent w-full mt-1';
+  const hintText = () => S.me.profilePublic ? 'Другие видят ваши «О себе», GitHub, способ связи и публичные группы.' : 'Профиль закрыт: другие видят только ваш логин.';
   shell(`
     <p class="text-slate-400 text-sm mb-5">Вы с нами с ${fmtDate(u.joined)}. Все поля необязательны.</p>
     <form id="profForm" class="flex flex-col gap-4 mb-8">
@@ -400,6 +409,7 @@ function renderProfile() {
       <label class="text-sm text-slate-400">GitHub<input id="pGit" maxlength="60" value="${esc(u.github || '')}" placeholder="например, Delovo1" class="${inp}"></label>
       <label class="text-sm text-slate-400">Способ связи<input id="pCon" maxlength="80" value="${esc(u.contact || '')}" placeholder="например, @telegram" class="${inp}"></label>
       <label class="flex items-center gap-2 text-sm text-slate-300 cursor-pointer"><input id="pPub" type="checkbox" ${u.profilePublic ? 'checked' : ''}> Профиль виден другим пользователям</label>
+      <p id="pubHint" class="text-xs text-slate-500 -mt-2">${hintText()}</p>
       <button class="bg-accent text-ink font-bold rounded-xl py-3 hover:brightness-110 transition">Сохранить</button>
     </form>
     ${u.role === 'admin' ? '<p class="text-sm text-slate-500">Пароль админа задаётся секретом ADMIN_TOKEN в Cloudflare.</p>' : `
@@ -409,11 +419,13 @@ function renderProfile() {
       <input id="pwNew" type="password" placeholder="Новый пароль (от 6 символов)" autocomplete="new-password" maxlength="72" required class="${inp} mt-0">
       <button class="border border-line rounded-xl py-3 hover:border-accent hover:text-accent transition">Сменить пароль</button>
     </form>`}`);
-  $('#profForm').onsubmit = async e => {
-    e.preventDefault();
+  const save = async msg => {
     const d = { about: $('#pAbout').value.trim(), github: $('#pGit').value.trim(), contact: $('#pCon').value.trim(), profilePublic: $('#pPub').checked };
-    try { await api('/api/profile', 'PATCH', d); Object.assign(S.me, d); saveCache(); toast('Профиль сохранён'); } catch (err) { fail(err); }
+    try { await api('/api/profile', 'PATCH', d); Object.assign(S.me, d); saveCache(); $('#pubHint').textContent = hintText(); toast(msg); }
+    catch (err) { fail(err); $('#pPub').checked = !!S.me.profilePublic; }
   };
+  $('#profForm').onsubmit = e => { e.preventDefault(); save('Профиль сохранён'); };
+  $('#pPub').onchange = () => save($('#pPub').checked ? 'Профиль открыт для других' : 'Профиль закрыт');   // видимость применяется сразу
   if ($('#pwForm')) $('#pwForm').onsubmit = async e => {
     e.preventDefault();
     try { await api('/api/password', 'POST', { oldPassword: $('#pwOld').value, newPassword: $('#pwNew').value }); e.target.reset(); toast('Пароль изменён'); } catch (err) { fail(err); }
@@ -465,7 +477,7 @@ function startStudy(deck, kind) {
   const test = kind === 'test', pool = shuffle(deck.cards);
   Object.assign(S, {
     deck, kind, single: test, view: 'study', busy: false, stage: -1,
-    plan: test ? ['match', 'type', 'cards'] : [kind],
+    plan: [kind],
     words: test ? pool.slice(0, TEST_WORDS) : kind === 'match' ? pool.slice(0, PAIRS * MAX_ROUNDS) : pool,
     score: { match: { ok: 0, total: 0 }, type: { ok: 0, total: 0 }, cards: { ok: 0, total: 0 } }
   });
@@ -477,19 +489,41 @@ function nextStage() {
   S.stage++; S.busy = false; S.flipped = false; S.checked = null;
   if (S.stage >= S.plan.length) { S.view = 'done'; return renderDone(); }
   S.mode = S.plan[S.stage];
+  if (S.mode === 'test') { S.tasks = buildTasks(S.words); S.ti = -1; return nextTask(); }
   if (S.mode === 'match') return startMatch();
   S.queue = shuffle(S.words); S.total = S.queue.length;
   renderStudy();
 }
-const STAGE_NAMES = { match: 'сопоставление', type: 'письмо', cards: 'карточки' };
-const stageLabel = () => S.plan.length > 1 ? ` · этап ${S.stage + 1} из ${S.plan.length}: ${STAGE_NAMES[S.mode]}` : '';
+/** Задания теста: раунды сопоставления + письмо и карточка на каждое слово, в случайном порядке (не более 3 однотипных подряд) */
+function buildTasks(words) {
+  const rounds = [];
+  for (let i = 0; i < words.length; i += TEST_ROUND) rounds.push(words.slice(i, i + TEST_ROUND));
+  if (rounds.length > 1 && rounds[rounds.length - 1].length < 3) rounds[rounds.length - 2].push(...rounds.pop());   // слишком короткий раунд присоединяем к предыдущему
+  const tasks = rounds.map(w => ({ t: 'match', words: w }));
+  words.forEach(w => { tasks.push({ t: 'type', card: w }); tasks.push({ t: 'cards', card: w }); });
+  const maxRun = a => { let best = 1, run = 1; for (let i = 1; i < a.length; i++) { run = a[i].t === a[i - 1].t ? run + 1 : 1; best = Math.max(best, run); } return best; };
+  for (let k = 0; k < 300; k++) { const a = shuffle(tasks); if (maxRun(a) <= 3) return a; }
+  return shuffle(tasks);
+}
+function nextTask() {
+  S.ti++; S.busy = false; S.flipped = false; S.checked = null;
+  if (S.ti >= S.tasks.length) { S.view = 'done'; return renderDone(); }
+  const t = S.tasks[S.ti]; S.mode = t.t;
+  if (t.t === 'match') { S.m = { rounds: [t.words], r: 0, missed: new Set() }; return newRound(); }
+  S.queue = [t.card]; S.total = 1; renderStudy();
+}
+/** Конец задания: в тесте — следующее задание, иначе — следующий этап */
+const advance = () => S.kind === 'test' ? nextTask() : nextStage();
+const inTest = () => S.kind === 'test';
 const pct = () => Math.round(((S.total - S.queue.length) / S.total) * 100);
 function bar(percent) { return `<div class="h-1.5 bg-line rounded-full overflow-hidden mb-2"><div class="h-full bg-accent transition-all duration-500" style="width:${percent}%"></div></div>`; }
 function header(percent) {
+  const left = inTest() ? `Задание <b class="text-white">${S.ti + 1}</b> из ${S.tasks.length}` : `Осталось слов: <b class="text-white">${S.queue.length}</b> из ${S.total}`;
+  if (inTest()) percent = Math.round(S.ti / S.tasks.length * 100);
   return `<div class="flex items-center justify-between mb-3">
       <button id="back" class="text-slate-400 hover:text-white transition">← Назад к темам</button>
-      <span class="text-sm text-slate-400">Осталось слов: <b class="text-white">${S.queue.length}</b> из ${S.total}</span></div>
-    ${bar(percent)}<p class="text-slate-500 text-sm mb-6">${esc(S.deck.name)}${stageLabel()}</p>`;
+      <span class="text-sm text-slate-400">${left}</span></div>
+    ${bar(percent)}<p class="text-slate-500 text-sm mb-6">${esc(S.deck.name)}${inTest() ? ' · тест' : ''}</p>`;
 }
 
 /* ---------- Карточки: свайпы ---------- */
@@ -504,7 +538,8 @@ function renderStudy() {
         <div class="card3d ${S.flipped ? 'flipped' : ''}" id="card3d">
           <div class="face face-front shadow-2xl shadow-black/50"><span class="font-word font-bold text-4xl sm:text-6xl break-words max-w-full">${esc(card.en)}</span></div>
           <div class="face face-back shadow-2xl shadow-black/50"><span class="font-word font-bold text-3xl sm:text-5xl break-words max-w-full">${esc(card.ru)}</span>
-            <span class="text-sm opacity-70 mt-6">${esc(card.en)}</span></div>
+            <span class="text-sm opacity-70 mt-6">${esc(card.en)}</span>
+            ${card.example ? `<span class="text-base italic mt-4 max-w-full break-words">«${esc(card.example)}»</span>` : ''}</div>
         </div>
       </div>
     </div>
@@ -551,7 +586,7 @@ function answer(known) {
     if (S.single) { S.score.cards.total++; if (known) S.score.cards.ok++; }   // в тесте один проход без повторов
     else if (!known) S.queue.push(cur);                                      // «Не знаю» — в конец очереди
     S.flipped = false; S.busy = false;
-    if (!S.queue.length) nextStage(); else renderStudy();
+    if (!S.queue.length) advance(); else renderStudy();
   }, 320);
 }
 
@@ -589,7 +624,7 @@ function nextTyped() {
   if (S.single) { S.score.type.total++; if (S.checked.ok) S.score.type.ok++; }
   else if (!S.checked.ok) S.queue.push(cur);
   S.checked = null;
-  if (!S.queue.length) nextStage(); else renderType();
+  if (!S.queue.length) advance(); else renderType();
 }
 
 /* ---------- Сопоставление: до 5 раундов по 6 пар ---------- */
@@ -613,17 +648,21 @@ function renderMatch() {
     const sel = m.sel && m.sel.side === side && m.sel.id === c.id, bad = m.bad && m.bad.some(b => b.side === side && b.id === c.id);
     const cls = m.matched.has(c.id) ? 'border-emerald-500/60 text-emerald-400 opacity-40 pointer-events-none'
       : bad ? 'border-red-500 text-red-400 shake' : sel ? 'border-accent bg-accent/10' : 'border-line hover:border-accent/60';
-    return `<button data-side="${side}" data-id="${c.id}" class="w-full min-h-[56px] bg-panel border-2 rounded-xl px-3 py-2 font-bold break-words transition ${cls}">${esc(text)}</button>`;
+    return `<button data-side="${side}" data-id="${c.id}" class="flex items-center justify-center text-center min-h-[56px] bg-panel border-2 rounded-xl px-3 py-2 font-bold break-words transition ${cls}">${esc(text)}</button>`;
   };
-  const col = (t, items) => `<div class="flex flex-col gap-3"><p class="text-xs uppercase tracking-wider text-slate-500 text-center">${t}</p>${items}</div>`;
+  // Одна сетка: слово слева и перевод справа стоят в одной строке, поэтому имеют одинаковую высоту
+  const rows = m.left.map((l, i) => item(l, 'l', l.en) + item(m.right[i], 'r', m.right[i].ru)).join('');
+  const label = inTest() ? `Задание <b class="text-white">${S.ti + 1}</b> из ${S.tasks.length}` : `Раунд <b class="text-white">${m.r + 1}</b> из ${m.rounds.length}`;
+  const pc = inTest() ? Math.round(S.ti / S.tasks.length * 100) : Math.round(done / all * 100);
   app.innerHTML = `
     <div class="flex items-center justify-between mb-3">
       <button id="back" class="text-slate-400 hover:text-white transition">← Назад к темам</button>
-      <span class="text-sm text-slate-400">Раунд <b class="text-white">${m.r + 1}</b> из ${m.rounds.length}</span></div>
-    ${bar(Math.round(done / all * 100))}<p class="text-slate-500 text-sm mb-5">${esc(S.deck.name)}${stageLabel()}</p>
+      <span class="text-sm text-slate-400">${label}</span></div>
+    ${bar(pc)}<p class="text-slate-500 text-sm mb-5">${esc(S.deck.name)}${inTest() ? ' · тест' : ''}</p>
     <div class="grid grid-cols-2 gap-3">
-      ${col('Английский', m.left.map(c => item(c, 'l', c.en)).join(''))}
-      ${col('Перевод', m.right.map(c => item(c, 'r', c.ru)).join(''))}
+      <p class="text-xs uppercase tracking-wider text-slate-500 text-center">Английский</p>
+      <p class="text-xs uppercase tracking-wider text-slate-500 text-center">Перевод</p>
+      ${rows}
     </div>
     <p class="text-center text-sm text-slate-500 mt-6">Выберите две карточки, которые составляют пару.</p>`;
   $('#back').onclick = goBack;
@@ -640,7 +679,7 @@ function pickMatch(side, id) {
     renderMatch();
     if (m.matched.size === m.rounds[m.r].length) {
       S.busy = true;
-      setTimeout(() => { if (!alive()) return; S.busy = false; if (m.r + 1 < m.rounds.length) { m.r++; newRound(); } else nextStage(); }, 600);
+      setTimeout(() => { if (!alive()) return; S.busy = false; if (m.r + 1 < m.rounds.length) { m.r++; newRound(); } else advance(); }, 600);
     }
   } else {                                        // ошибка: подсветка и сброс выбора
     m.missed.add(a.id); m.missed.add(id); m.bad = [a, { side, id }]; S.busy = true; renderMatch();
@@ -671,13 +710,13 @@ function renderDone() {
 }
 
 /* ============ ДОБАВЛЕНИЕ СЛОВ (окно) ============ */
-const modal = $('#modal'), inEn = $('#inEn'), inRu = $('#inRu'), hint = t => $('#modalHint').textContent = t;
+const modal = $('#modal'), inEn = $('#inEn'), inRu = $('#inRu'), inEx = $('#inEx'), hint = t => $('#modalHint').textContent = t;
 const curTopic = () => S.topics.find(t => t.id === S.modalId);
 
 function openModal(id) {
   S.modalId = id;
   $('#modalTitle').textContent = 'Новые слова: ' + curTopic().name;
-  inEn.value = inRu.value = $('#bulkText').value = '';
+  inEn.value = inRu.value = inEx.value = $('#bulkText').value = '';
   renderWordList();
   modal.classList.remove('hidden'); modal.classList.add('flex');
   history.pushState({ v: 'modal' }, ''); S.modalHist = true;
@@ -691,10 +730,15 @@ function renderWordList() {
   saveCache();
   const t = curTopic();
   $('#wordList').innerHTML = [...t.cards].reverse().map(c => `
-    <li class="flex items-center justify-between gap-3 py-2"><span class="min-w-0 break-words"><b>${esc(c.en)}</b> <span class="text-slate-400">— ${esc(c.ru)}</span></span>
+    <li class="flex items-center justify-between gap-3 py-2"><span class="min-w-0 break-words"><b>${esc(c.en)}</b> <span class="text-slate-400">— ${esc(c.ru)}</span>${c.example ? `<br><span class="text-xs text-slate-500 italic">${esc(c.example)}</span>` : ''}</span>
     <button data-rm="${c.id}" class="text-slate-500 hover:text-red-400 text-lg px-2" aria-label="Удалить слово">×</button></li>`).join('');
   $('#wordList').querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
-    try { await api('/api/cards/' + b.dataset.rm, 'DELETE'); t.cards = t.cards.filter(c => c.id !== b.dataset.rm); renderWordList(); } catch (e) { fail(e); }
+    try {
+      const r = await api('/api/cards/' + b.dataset.rm, 'DELETE');
+      t.cards = t.cards.filter(c => c.id !== b.dataset.rm);
+      if (r.unpublished) { t.isPublic = false; toast(`Слов стало меньше ${MIN_PUBLISH}: группа снята с публикации`); }
+      renderWordList();
+    } catch (e) { fail(e); }
   });
 }
 /** Переключение вкладок окна. Фокус в поля не ставим: иначе при открытии вылезает клавиатура */
@@ -717,24 +761,24 @@ async function addWords(pairs) {
   return { added: fresh.length, dup };
 }
 async function addWord() {
-  const en = inEn.value.trim(), ru = inRu.value.trim();
-  if (!en || !ru) { hint('Заполните оба поля.'); return (en ? inRu : inEn).focus(); }
+  const en = inEn.value.trim(), ru = inRu.value.trim(), example = inEx.value.trim().slice(0, MAX_EXAMPLE);
+  if (!en || !ru) { hint('Заполните английское слово и перевод.'); return (en ? inRu : inEn).focus(); }
   try {
-    const r = await addWords([{ en, ru }]);
+    const r = await addWords([{ en, ru, example }]);
     hint(r.dup ? 'Такое слово уже есть.' : 'Добавлено: ' + en);
-    inEn.value = inRu.value = '';
+    inEn.value = inRu.value = inEx.value = '';
   } catch (e) { hint(e.message); }
   inEn.focus();                                     // после добавления сразу вводим следующее слово
 }
 function parseBulk(text) {
   const pairs = [], bad = [], t = text.trim();
-  const push = (en, ru, src) => { en = String(en ?? '').trim(); ru = String(ru ?? '').trim(); if (en && ru) pairs.push({ en, ru }); else bad.push(src); };
+  const push = (en, ru, src, ex) => { en = String(en ?? '').trim(); ru = String(ru ?? '').trim(); ex = String(ex ?? '').trim().slice(0, MAX_EXAMPLE); if (en && ru) pairs.push({ en, ru, example: ex }); else bad.push(src); };
   if (t.startsWith('[') || t.startsWith('{')) {
     try {
       const d = JSON.parse(t);
-      if (Array.isArray(d)) d.forEach(it => Array.isArray(it) ? push(it[0], it[1], JSON.stringify(it))
-        : it && typeof it === 'object' ? push(it.en ?? it.english ?? it.word, it.ru ?? it.translation, JSON.stringify(it)) : bad.push(String(it)));
-      else if (d && (d.en || d.ru)) push(d.en, d.ru, t);
+      if (Array.isArray(d)) d.forEach(it => Array.isArray(it) ? push(it[0], it[1], JSON.stringify(it), it[2])
+        : it && typeof it === 'object' ? push(it.en ?? it.english ?? it.word, it.ru ?? it.translation, JSON.stringify(it), it.example ?? it.ex) : bad.push(String(it)));
+      else if (d && (d.en || d.ru)) push(d.en, d.ru, t, d.example);
       else if (d && typeof d === 'object') Object.entries(d).forEach(([k, v]) => push(k, v, k));
       return { pairs, bad };
     } catch (e) { /* не JSON — читаем как строки */ }
@@ -744,7 +788,9 @@ function parseBulk(text) {
     const line = raw.trim().replace(/^(\d+[.)]|[-*•])\s+/, '');
     if (!line) return;
     const m = line.match(SEP);
-    if (!m) bad.push(raw.trim()); else push(line.slice(0, m.index), line.slice(m.index + m[0].length), raw.trim());
+    if (!m) { bad.push(raw.trim()); return; }
+    const [ruPart, ...ex] = line.slice(m.index + m[0].length).split(/\s+\/\/\s+/);   // «перевод // пример»
+    push(line.slice(0, m.index), ruPart, raw.trim(), ex.join(' // '));
   });
   return { pairs, bad };
 }
@@ -763,6 +809,7 @@ $('#btnAdd').onclick = addWord; $('#btnImport').onclick = importBulk; $('#modalC
 modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
 inEn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); inRu.focus(); } });
 inRu.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWord(); } });
+inEx.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWord(); } });
 
 /* ============ КЛАВИАТУРА, СВАЙП МЕЖДУ РАЗДЕЛАМИ, ЗАПУСК ============ */
 document.addEventListener('keydown', e => {
@@ -778,7 +825,7 @@ document.addEventListener('touchstart', e => {
   const t = e.touches[0];
   sx = t.clientX; sy = t.clientY; st = Date.now();
   swipeOk = e.touches.length === 1 && tabKeys().includes(S.view) && !S.modalId && sx > 20 && sx < innerWidth - 20
-    && !e.target.closest('input, textarea, select');
+    && !(e.target.matches('input, textarea, select') && document.activeElement === e.target);   // поле, в котором сейчас печатают, не трогаем
 }, { passive: true });
 document.addEventListener('touchcancel', () => { swipeOk = false; }, { passive: true });
 document.addEventListener('touchend', e => {
