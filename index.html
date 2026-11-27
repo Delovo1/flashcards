@@ -9,16 +9,20 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;700&family=Playfair+Display:ital,wght@0,600;0,700;1,700&display=swap" rel="stylesheet">
+<script>/* тема применяется до отрисовки, чтобы не было вспышки */
+  (function () { var m = localStorage.getItem('fc.theme') || 'dark'; var l = m === 'light' || (m === 'auto' && matchMedia('(prefers-color-scheme: light)').matches); document.documentElement.dataset.theme = l ? 'light' : 'dark'; })();</script>
 <script src="https://cdn.tailwindcss.com"></script>
 <script>
   tailwind.config = { theme: { extend: {
     fontFamily: { ui: ['Onest', 'system-ui', 'sans-serif'], word: ['"Playfair Display"', 'Georgia', 'serif'] },
-    colors: { ink: '#0d1118', panel: '#161c27', line: '#252d3b', accent: '#8b9bff' } } } };
+    colors: { ink: 'rgb(var(--ink) / <alpha-value>)', panel: 'rgb(var(--panel) / <alpha-value>)', line: 'rgb(var(--line) / <alpha-value>)', accent: 'rgb(var(--accent) / <alpha-value>)' } } } };
 </script>
 <style>
-  body { font-family: Onest, system-ui, sans-serif; background: #0d1118; color: #e8ecf4; overscroll-behavior-x: none; }
+  :root { --ink: 13 17 24; --panel: 22 28 39; --line: 37 45 59; --accent: 139 155 255; --fg: 232 236 244; --b1: #f1f4ff; --b2: #8b9bff; }
+  html[data-theme=light] { --ink: 244 246 251; --panel: 255 255 255; --line: 217 222 236; --accent: 79 95 214; --fg: 17 24 39; --b1: #3b4bb8; --b2: #7c8cff; }
+  body { font-family: Onest, system-ui, sans-serif; background: rgb(var(--ink)); color: rgb(var(--fg)); overscroll-behavior-x: none; }
   .brand { font-family: "Playfair Display", Georgia, serif; font-style: italic; font-weight: 700; letter-spacing: -.01em;
-    background: linear-gradient(100deg, #f1f4ff 10%, #8b9bff 90%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    background: linear-gradient(100deg, var(--b1) 10%, var(--b2) 90%); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .scene { perspective: 1400px; }
   .card3d { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; transition: transform .6s cubic-bezier(.2,.8,.2,1); }
   .card3d.flipped { transform: rotateY(180deg); }
@@ -34,12 +38,23 @@
   @keyframes appear { from { transform: scale(.94); opacity: 0; } to { transform: none; opacity: 1; } }
   @keyframes shake { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
   @media (prefers-reduced-motion: reduce) { .card3d, .wrap { transition: none; } .in-new, .shake { animation: none; } }
-  :focus-visible { outline: 2px solid #8b9bff; outline-offset: 2px; }
+  :focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 2px; }
+  /* Светлая тема: цвета, заданные для тёмного фона, заменяем на читаемые */
+  html[data-theme=light] .text-white, html[data-theme=light] .hover\:text-white:hover { color: rgb(var(--fg)); }
+  html[data-theme=light] .text-slate-300 { color: #334155; }
+  html[data-theme=light] .text-slate-400, html[data-theme=light] .text-slate-600 { color: #475569; }
+  html[data-theme=light] .text-slate-500 { color: #64748b; }
+  html[data-theme=light] .text-emerald-400 { color: #059669; }
+  html[data-theme=light] .text-red-400 { color: #dc2626; }
+  html[data-theme=light] .text-amber-200, html[data-theme=light] .text-amber-300 { color: #92400e; }
+  html[data-theme=light] .shadow-black\/50 { --tw-shadow-color: rgb(0 0 0 / .14); }
+  html[data-theme=light] [class*="bg-emerald-500"].text-white, html[data-theme=light] [class*="bg-red-500"].text-white { color: #fff; }   /* белый текст на цветных кнопках остаётся белым */
+  html[data-theme=light] .face-front { background: #fff; border: 1px solid rgb(var(--line)); }
 </style>
 </head>
 <body class="min-h-screen font-ui">
 <div id="app" class="max-w-3xl mx-auto px-4 py-6 sm:py-10"></div>
-
+ 
 <!-- Окно добавления слов -->
 <div id="modal" class="hidden fixed inset-0 z-50 bg-black/70 items-end sm:items-center justify-center p-0 sm:p-4">
   <div class="bg-panel border border-line w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 max-h-[90vh] flex flex-col">
@@ -69,7 +84,7 @@
     <ul id="wordList" class="mt-1 overflow-y-auto divide-y divide-line"></ul>
   </div>
 </div>
-
+ 
 <!-- Диалог подтверждения (вместо confirm, который в приложении не работает) и всплывающее сообщение -->
 <div id="dlg" class="hidden fixed inset-0 z-[60] bg-black/70 items-center justify-center p-4">
   <div class="bg-panel border border-line rounded-2xl p-5 w-full max-w-sm">
@@ -81,10 +96,10 @@
   </div>
 </div>
 <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] bg-panel border border-accent/50 rounded-xl px-4 py-3 text-sm max-w-[90vw] text-center"></div>
-
+ 
 <script>
 'use strict';
-
+ 
 /* ============ НАСТРОЙКИ ============ */
 const API_URL = 'https://flashcards-api.delovo1.workers.dev';
 const PAIRS = 6;          // пар в одном раунде «Сопоставления»
@@ -93,7 +108,7 @@ const TEST_WORDS = 12;    // слов в режиме «Тест»
 const TEST_ROUND = 4;     // пар в одном задании-сопоставлении внутри теста
 const MIN_PUBLISH = 10;   // минимум слов для публикации группы
 const MAX_EXAMPLE = 100;  // длина примера употребления
-
+ 
 /* ============ СОСТОЯНИЕ ============ */
 const S = {
   token: localStorage.getItem('fc.token'),
@@ -104,6 +119,7 @@ const S = {
   mode: 'cards', queue: [], total: 0, flipped: false, busy: false, checked: null, m: null,
   modalId: null, modalHist: false, offline: false
 };
+let lastSync = 0;      // когда в последний раз обновляли данные с сервера
 const $ = s => document.querySelector(s);
 const app = $('#app');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -112,12 +128,12 @@ const shuffle = arr => { const a = [...arr]; for (let i = a.length - 1; i > 0; i
 const norm = s => s.toLowerCase().replace(/[’`]/g, "'").replace(/[.!?,]+$/, '').replace(/\s+/g, ' ').trim();
 const fmtDate = ts => ts ? new Date(ts).toLocaleDateString('ru-RU') : '';
 const isGuest = () => S.me && S.me.role === 'guest';
-
+ 
 /* ============ ДИАЛОГИ И СООБЩЕНИЯ ============ */
-function ask(text, okLabel = 'Да') {
+function ask(text, okLabel = 'Да', noLabel = 'Отмена') {
   return new Promise(res => {
     const d = $('#dlg');
-    $('#dlgText').textContent = text; $('#dlgOk').textContent = okLabel;
+    $('#dlgText').textContent = text; $('#dlgOk').textContent = okLabel; $('#dlgNo').textContent = noLabel;
     d.classList.remove('hidden'); d.classList.add('flex');
     const close = v => { d.classList.add('hidden'); d.classList.remove('flex'); res(v); };
     $('#dlgOk').onclick = () => close(true); $('#dlgNo').onclick = () => close(false);
@@ -129,14 +145,14 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), 3500);
 }
 const fail = e => toast(e.message || 'Ошибка');
-
+ 
 /* ============ ЛОКАЛЬНАЯ КОПИЯ (режим без интернета) ============ */
 const CACHE_KEY = 'fc.cache';
 function saveCache() { if (S.me && !isGuest()) try { localStorage.setItem(CACHE_KEY, JSON.stringify({ me: S.me, topics: S.topics })); } catch (e) {} }
 function loadCache() {
   try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); return c && c.me && Array.isArray(c.topics) ? c : null; } catch (e) { return null; }
 }
-
+ 
 /* ============ ЗАПРОСЫ К СЕРВЕРУ ============ */
 async function api(path, method = 'GET', body, o = {}) {
   if (S.offline) throw new Error('Нет сети. Это действие доступно только онлайн.');
@@ -145,8 +161,8 @@ async function api(path, method = 'GET', body, o = {}) {
   const opts = { method, headers, body: body ? JSON.stringify(body) : undefined };
   // Чтение пробуем до 3 раз с таймаутом; запись не повторяем, чтобы не создать дубли
   let r;
-  for (let i = 0; i < (o.tries ?? (method === 'GET' ? 3 : 1)) && !r; i++) {
-    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), o.timeout ?? 12000);
+  for (let i = 0; i < (o.tries ?? (method === 'GET' ? 2 : 1)) && !r; i++) {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), o.timeout ?? 10000);
     try { r = await fetch(API_URL + path, { ...opts, signal: ctl.signal }); }
     catch (e) { /* пробуем ещё раз */ }
     finally { clearTimeout(timer); }
@@ -163,7 +179,7 @@ function logout() {
   Object.assign(S, { token: null, me: null, topics: [], offline: false });
   renderLogin();
 }
-
+ 
 /* ============ ВХОД, РЕГИСТРАЦИЯ, ГОСТЬ ============ */
 function renderLogin(msg = '', tab = 'in') {
   const reg = tab === 'reg';
@@ -191,6 +207,7 @@ function renderLogin(msg = '', tab = 'in') {
     try {
       const r = await api(reg ? '/api/register' : '/api/login', 'POST', { login: $('#lg').value.trim(), password: $('#pw').value }, { auth: true });
       S.token = r.token; localStorage.setItem('fc.token', r.token); localStorage.removeItem('fc.guest');
+      if (reg) localStorage.setItem('fc.welcome', '1');     // подсказка про документацию покажется один раз
       await enter();
     } catch (err) { $('#lgErr').textContent = err.message; btn.disabled = false; }
   };
@@ -199,8 +216,9 @@ async function enter() {
   S.offline = false;
   S.me = await api('/api/me');
   S.topics = await api('/api/topics');
-  saveCache();
+  saveCache(); lastSync = Date.now();
   history.replaceState({ v: 'topics' }, ''); showView('topics');
+  maybeWelcome();
 }
 function enterGuest() {
   localStorage.setItem('fc.guest', '1');
@@ -209,36 +227,80 @@ function enterGuest() {
 }
 async function boot() {
   if (!S.token) return localStorage.getItem('fc.guest') ? enterGuest() : renderLogin();
+  const c = loadCache();
+  if (c) {
+    // Есть сохранённая копия: показываем её сразу, а связь с сервером проверяем в фоне
+    S.me = c.me; S.topics = c.topics; S.offline = navigator.onLine === false; lastSync = Date.now();
+    history.replaceState({ v: 'topics' }, ''); showView('topics'); maybeWelcome();
+    if (!S.offline) sync();
+    return;
+  }
   S.offline = false;
   try {
-    S.me = await api('/api/me', 'GET', undefined, { tries: 1, timeout: 7000 });
-    S.topics = await api('/api/topics', 'GET', undefined, { tries: 1, timeout: 7000 });
-    saveCache();
-    history.replaceState({ v: 'topics' }, ''); showView('topics');
+    S.me = await api('/api/me', 'GET', undefined, { tries: 1, timeout: 8000 });
+    S.topics = await api('/api/topics', 'GET', undefined, { tries: 1, timeout: 8000 });
+    saveCache(); lastSync = Date.now();
+    history.replaceState({ v: 'topics' }, ''); showView('topics'); maybeWelcome();
   } catch (e) {
     if (!S.token) return;                      // сессия истекла — уже показан вход
-    const c = loadCache();
-    if (c) { S.me = c.me; S.topics = c.topics; S.offline = true; history.replaceState({ v: 'topics' }, ''); showView('topics'); return; }
     app.innerHTML = `<div class="text-center pt-24"><p class="text-slate-400 mb-4">Не удалось связаться с сервером.</p>
       <button id="retry" class="bg-accent text-ink font-bold rounded-xl px-6 py-3">Повторить</button></div>`;
     $('#retry').onclick = boot;
   }
 }
-
+/** Фоновая проверка связи и загрузка свежих данных */
+async function sync() {
+  lastSync = Date.now();
+  try {
+    const me = await api('/api/me', 'GET', undefined, { tries: 1, timeout: 6000 });
+    const topics = await api('/api/topics', 'GET', undefined, { tries: 1, timeout: 6000 });
+    S.me = me; S.topics = topics; S.offline = false; saveCache();
+  } catch (e) {
+    if (!S.token) return;                      // токен недействителен — уже показан вход
+    S.offline = true;
+  }
+  if (S.view === 'topics' && !S.modalId) renderTopics();     // обновит список и плашку «Нет сети»
+}
+async function retrySync() { S.offline = false; toast('Проверяем связь…'); await sync(); if (S.offline) toast('Связи по-прежнему нет'); }
+/** Обновление списка «Мои» при заходе в раздел: если группу, например, сняли с публикации, это сразу видно */
+async function refreshTopics(force) {
+  if (S.offline || !S.token || isGuest() || (!force && Date.now() - lastSync < 4000)) return;
+  lastSync = Date.now();
+  try {
+    const t = await api('/api/topics', 'GET', undefined, { tries: 1, timeout: 8000 });
+    if (JSON.stringify(t) === JSON.stringify(S.topics)) return;
+    S.topics = t; saveCache();
+    if (S.view === 'topics' && !S.modalId) {
+      const typed = $('#topicName') && $('#topicName').value;
+      renderTopics();
+      if (typed) $('#topicName').value = typed;
+    }
+  } catch (e) { /* нет связи — остаёмся на сохранённой копии */ }
+}
+/** Подсказка про документацию: только при первом запуске после регистрации */
+async function maybeWelcome() {
+  if (!localStorage.getItem('fc.welcome')) return;
+  localStorage.removeItem('fc.welcome');
+  if (await ask('Добро пожаловать! Перед началом загляните в документацию: там коротко про режимы, добавление слов и публикацию групп.', 'Открыть документацию', 'Позже')) openDocs();
+}
+ 
 /* ============ КАРКАС И НАВИГАЦИЯ ============ */
 const TAB_LABELS = { topics: 'Мои', public: 'Публичные', profile: 'Профиль', admin: 'Админ' };
 const tabKeys = () => !S.me ? [] : isGuest() ? ['public'] : ['topics', 'public', 'profile', ...(S.me.role === 'admin' ? ['admin'] : [])];
-
+ 
 function shell(inner) {
   const tabs = tabKeys().map(k => `<button data-tab="${k}" class="flex-1 rounded-lg py-2 text-sm font-bold ${S.view === k ? 'bg-accent text-ink' : 'text-slate-400 hover:text-white'}">${TAB_LABELS[k]}</button>`).join('');
   app.innerHTML = `
     <header class="flex items-center justify-between gap-3 mb-5">
       <h1 class="brand text-4xl pb-1">Карточки</h1>
-      <div class="flex items-center gap-3 text-sm text-slate-400"><span>${esc(S.me.login)}</span><button id="logout" class="hover:text-white">${isGuest() ? 'Войти' : 'Выйти'}</button></div>
+      <div class="flex items-center gap-3 text-sm text-slate-400"><span>${esc(S.me.login)}</span>
+        <button id="settingsBtn" aria-label="Настройки" class="hover:text-white"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
+        <button id="logout" class="hover:text-white">${isGuest() ? 'Войти' : 'Выйти'}</button></div>
     </header>${S.offline ? `<div class="bg-amber-500/15 border border-amber-500/40 text-amber-200 rounded-xl px-4 py-3 mb-4 text-sm flex items-center justify-between gap-3"><span>Нет сети: можно учить свои темы. Редактирование и публичные группы недоступны.</span><button id="goOnline" class="font-bold underline shrink-0">Повторить</button></div>` : ''}
     <nav class="flex gap-1 bg-panel border border-line rounded-xl p-1 mb-6">${tabs}</nav><div id="pane">${inner}</div>`;
   $('#logout').onclick = isGuest() ? () => renderLogin() : logout;
-  if (S.offline) $('#goOnline').onclick = boot;
+  $('#settingsBtn').onclick = openSettings;
+  if (S.offline) $('#goOnline').onclick = retrySync;
   app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => goTab(b.dataset.tab));
 }
 /** Переход пользователем: добавляем запись в историю, чтобы «Назад» вернул сюда */
@@ -248,30 +310,103 @@ function showView(v) {
   const keys = tabKeys(), from = keys.indexOf(S.view);
   const dir = from >= 0 && v !== S.view ? (keys.indexOf(v) > from ? 1 : -1) : 0;
   S.view = v; S.busy = false;
-  ({ topics: renderTopics, public: () => { renderPublic(); loadPublic(); }, profile: renderProfile, admin: renderAdmin }[v] || renderTopics)();
+  ({ topics: () => { renderTopics(); refreshTopics(); }, public: () => { renderPublic(); loadPublic(); }, profile: renderProfile, admin: renderAdmin }[v] || renderTopics)();
   const pane = $('#pane');
   if (dir && pane && !matchMedia('(prefers-reduced-motion: reduce)').matches)
     pane.animate([{ transform: `translateX(${dir * 48}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 220, easing: 'ease-out' });
 }
 function goBack() { history.back(); }
-
+ 
 /* Системное «Назад»: закрывает окно слов, выходит из тренировки/профиля в раздел */
 window.addEventListener('popstate', e => {
   if (!S.me) return;
   let v = (e.state && e.state.v) || 'topics';
   if (S.modalId) closeModal(true);
-  if (v === 'user' && S.other) { S.view = 'user'; return renderUser(); }   // назад из тренировки на странице профиля
+  const pages = { user: () => S.other && renderUser(), settings: renderSettings, docs: renderDocs };   // страницы вне разделов
+  if (pages[v] && (v !== 'user' || S.other)) { S.view = v; pages[v](); return; }
   const keys = tabKeys();
   if (!keys.includes(v)) { v = keys[0]; history.replaceState({ v }, ''); }
   showView(v);
 });
-
+ 
+/* ============ ТЕМА ОФОРМЛЕНИЯ ============ */
+const themeMode = () => localStorage.getItem('fc.theme') || 'dark';
+function applyTheme() {
+  const m = themeMode(), light = m === 'light' || (m === 'auto' && matchMedia('(prefers-color-scheme: light)').matches);
+  document.documentElement.dataset.theme = light ? 'light' : 'dark';
+  const meta = document.querySelector('meta[name=theme-color]'); if (meta) meta.content = light ? '#f4f6fb' : '#0d1118';
+}
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', applyTheme);
+applyTheme();
+ 
+/* ============ НАСТРОЙКИ ============ */
+function openSettings() { history.pushState({ v: 'settings' }, ''); S.view = 'settings'; renderSettings(); }
+function renderSettings() {
+  const m = themeMode();
+  const opt = (k, l) => `<button data-theme="${k}" class="flex-1 rounded-lg py-2 text-sm font-bold ${m === k ? 'bg-accent text-ink' : 'text-slate-400 hover:text-white'}">${l}</button>`;
+  app.innerHTML = `
+    <button id="back" class="text-slate-400 hover:text-white transition mb-5">← Назад</button>
+    <h1 class="font-word text-4xl font-bold mb-6">Настройки</h1>
+    <section class="mb-8"><h2 class="font-bold mb-3">Тема оформления</h2>
+      <div class="flex gap-1 bg-panel border border-line rounded-xl p-1">${opt('dark', 'Тёмная')}${opt('light', 'Светлая')}${opt('auto', 'Как в системе')}</div></section>
+    <section class="mb-8"><h2 class="font-bold mb-3">Помощь</h2>
+      <button id="openDocs" class="w-full text-left bg-panel border border-line rounded-xl px-4 py-3 hover:border-accent transition">Документация: как пользоваться приложением →</button></section>
+    <section><h2 class="font-bold mb-3">Приложение</h2>
+      <button id="refreshApp" class="w-full text-left bg-panel border border-line rounded-xl px-4 py-3 hover:border-accent transition">Обновить приложение</button>
+      <p class="text-xs text-slate-500 mt-2">Скачивает свежую версию сайта и перезапускает приложение. Нужен интернет. Ваши группы и слова при этом не затрагиваются.</p></section>`;
+  $('#back').onclick = goBack;
+  $('#openDocs').onclick = openDocs;
+  $('#refreshApp').onclick = refreshApp;
+  app.querySelectorAll('[data-theme]').forEach(b => b.onclick = () => { localStorage.setItem('fc.theme', b.dataset.theme); applyTheme(); renderSettings(); });
+}
+async function refreshApp() {
+  if (!await ask('Скачать свежую версию и перезапустить приложение? Нужен интернет.', 'Обновить')) return;
+  try {
+    const r = await fetch(location.href.split('#')[0], { cache: 'reload' });   // заодно проверяем связь
+    if (!r.ok) throw new Error('offline');
+    if ('caches' in window) for (const k of await caches.keys()) await caches.delete(k);
+    if ('serviceWorker' in navigator) for (const reg of await navigator.serviceWorker.getRegistrations()) await reg.unregister();
+  } catch (e) { return toast('Нет связи: обновление отменено'); }
+  location.reload();
+}
+ 
+/* ============ ДОКУМЕНТАЦИЯ ============ */
+function openDocs() { history.pushState({ v: 'docs' }, ''); S.view = 'docs'; renderDocs(); }
+function renderDocs() {
+  const sec = (t, b) => `<section class="mb-7"><h2 class="font-bold text-lg mb-2">${t}</h2><div class="text-slate-400 text-sm leading-relaxed flex flex-col gap-2">${b}</div></section>`;
+  const code = t => `<code class="text-accent">${t}</code>`;
+  app.innerHTML = `
+    <button id="back" class="text-slate-400 hover:text-white transition mb-5">← Назад</button>
+    <h1 class="font-word text-4xl font-bold mb-6">Документация</h1>
+    ${sec('Что это', '<p>Приложение для изучения английских слов карточками. У каждого человека свои группы слов, а ещё есть публичные группы, которые можно учить и копировать себе.</p>')}
+    ${sec('Разделы', `<p><b class="text-white">Мои</b> — ваши группы. <b class="text-white">Публичные</b> — группы всех пользователей с поиском по названию и автору. <b class="text-white">Профиль</b> — рассказ о себе, видимость профиля и смена пароля. <b class="text-white">Админ</b> — только у администратора.</p>
+      <p>Между разделами можно листать свайпом влево и вправо. Тема оформления и эта документация находятся в настройках (значок вверху справа).</p>`)}
+    ${sec('Режимы тренировки', `<p><b class="text-white">Учить</b> — карточка с английским словом. Нажмите на неё, чтобы увидеть перевод и пример. Свайп вправо — «знаю», влево — «не знаю»: такое слово вернётся в конец очереди.</p>
+      <p><b class="text-white">Писать</b> — по переводу впишите английское слово.</p>
+      <p><b class="text-white">Сопоставить</b> — соедините слова с переводами. Раундов не больше 5, в каждом не больше 6 пар.</p>
+      <p><b class="text-white">Тест</b> — смесь заданий (сопоставление, письмо, карточки) в случайном порядке на 12 случайных словах. В конце вы видите результат в процентах.</p>`)}
+    ${sec('Как добавлять слова', `<p>В группе нажмите «Добавить слова». Вкладка «По одному»: слово, перевод и необязательный пример (до 100 символов). Enter в поле перевода сразу добавляет слово.</p>
+      <p>Вкладка «Списком»: одна строка — одно слово: ${code('go - идти // I go home')}. Пример идёт после « // » и необязателен. Разделитель между словом и переводом: « - », «—», «:», «=», «|», «;» или Tab. Подойдёт и JSON-массив, например ${code('[["go","идти","I go home"]]')}. Повторяющиеся слова пропускаются.</p>`)}
+    ${sec('Публичные группы', `<p>Включите переключатель «Публичная» у своей группы, и её увидят все. Нужно минимум 10 слов, а если слов станет меньше, группа сама снимется с публикации.</p>
+      <p>Скопированную публичную группу можно изменять как угодно, но публиковать её нельзя. Свою группу копировать себе не нужно. Администратор может снять любую группу с публикации, у автора она останется.</p>`)}
+    ${sec('Гость, регистрация и профиль', `<p>Гость может искать и учить публичные группы, но не может создавать свои, копировать и смотреть профили. Для этого нужна регистрация (логин и пароль).</p>
+      <p>В профиле все поля необязательны. Если закрыть профиль, другие пользователи не увидят ни ваши «О себе», ни контакты, ни список групп. Забыли пароль? Напишите администратору: он выдаст временный пароль, который стоит сразу сменить в профиле.</p>`)}
+    ${sec('Без интернета', '<p>Приложение хранит копию ваших групп на устройстве. Без сети они открываются сразу, и по ним можно заниматься во всех режимах. Создавать группы, добавлять слова, публиковать и открывать раздел «Публичные» можно только при подключении. Когда связь появится, данные обновятся сами.</p>')}
+    ${sec('Установка на телефон', '<p>Android (Chrome): меню браузера → «Добавить на главный экран» или «Установить приложение». iPhone (Safari): «Поделиться» → «На экран Домой».</p>')}`;
+  $('#back').onclick = goBack;
+}
+ 
 /* ============ КНОПКИ РЕЖИМОВ ============ */
 const PLAY = [['cards', 'Учить'], ['type', 'Писать'], ['match', 'Сопоставить'], ['test', 'Тест']];
 const playBtns = (id, off) => PLAY.map(([k, l], i) => `<button data-play="${k}" data-id="${id}" ${off ? 'disabled' : ''}
   class="${i === 0 ? 'bg-accent text-ink' : 'border border-accent/60 text-accent hover:bg-accent/10'} font-bold rounded-xl py-2.5 hover:brightness-110 transition disabled:opacity-30">${l}</button>`).join('');
-
+ 
 /* ============ МОИ ТЕМЫ ============ */
+/** Красивый переключатель; оборачивать нужно в <label>, тогда он нажимается целиком */
+const sw = (attrs, on, off) => `<span class="relative inline-flex shrink-0"><input type="checkbox" ${attrs} ${on ? 'checked' : ''} ${off ? 'disabled' : ''} class="peer sr-only">
+  <span class="block w-11 h-6 rounded-full bg-line peer-checked:bg-accent peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-accent transition-colors"></span>
+  <span class="absolute left-0.5 top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform peer-checked:translate-x-5"></span></span>`;
+ 
 function renderTopics() {
   saveCache();
   const off = S.offline ? 'disabled' : '';
@@ -283,7 +418,7 @@ function renderTopics() {
       </div>
       ${t.isCopy ? '<p class="text-xs text-slate-500">Копия публичной группы: сделать её публичной нельзя.</p>'
         : (t.cards.length < MIN_PUBLISH && !t.isPublic) ? `<p class="text-xs text-slate-500">Чтобы сделать группу публичной, нужно минимум ${MIN_PUBLISH} слов (сейчас ${t.cards.length}).</p>`
-        : `<label class="flex items-center gap-2 text-sm text-slate-400 cursor-pointer"><input type="checkbox" data-pub="${t.id}" ${off} ${t.isPublic ? 'checked' : ''}> Публичная (видна всем)</label>`}
+        : `<label class="flex items-center justify-between gap-3 cursor-pointer"><span class="text-sm text-slate-400">Публичная (видна всем)</span>${sw(`data-pub="${t.id}"`, t.isPublic, S.offline)}</label>`}
       <div class="grid grid-cols-2 gap-2 mt-auto">
         ${playBtns(t.id, !t.cards.length)}
         <button data-addwords="${t.id}" ${off} class="col-span-2 border border-line rounded-xl py-2.5 hover:border-accent hover:text-accent transition disabled:opacity-30">Добавить слова</button>
@@ -296,7 +431,7 @@ function renderTopics() {
     </form>
     ${S.topics.length ? `<ul class="grid grid-cols-1 sm:grid-cols-2 gap-4">${items}</ul>`
       : `<p class="text-slate-400 border border-dashed border-line rounded-2xl p-8 text-center">Тем пока нет. Создайте свою или скопируйте из раздела «Публичные».</p>`}`);
-
+ 
   $('#topicForm').onsubmit = async e => {
     e.preventDefault();
     try { S.topics.push(await api('/api/topics', 'POST', { name: $('#topicName').value })); renderTopics(); } catch (err) { fail(err); }
@@ -314,7 +449,7 @@ function renderTopics() {
     try { await api('/api/topics/' + t.id, 'DELETE'); S.topics = S.topics.filter(x => x.id !== t.id); renderTopics(); } catch (err) { fail(err); }
   });
 }
-
+ 
 /* ============ ПУБЛИЧНЫЕ ГРУППЫ ============ */
 function pubCards(list, empty) {
   const admin = S.me.role === 'admin';
@@ -371,7 +506,7 @@ async function loadPublic() {
   if (S.view === 'public') fillPublic();
 }
 function fillPublic() { $('#pubList').innerHTML = pubCards(S.pub, S.q ? 'Ничего не найдено.' : 'Публичных групп пока нет.'); }
-
+ 
 /* ============ ПРОФИЛЬ ДРУГОГО ПОЛЬЗОВАТЕЛЯ ============ */
 async function openUser(login, refresh) {
   if (isGuest()) return toast('Профили доступны зарегистрированным пользователям');
@@ -397,7 +532,7 @@ function renderUser() {
   $('#back').onclick = goBack;
   if ($('#userPub')) bindPub($('#userPub'), () => openUser(u.login, true));
 }
-
+ 
 /* ============ МОЙ ПРОФИЛЬ ============ */
 function renderProfile() {
   const u = S.me, inp = 'bg-panel border border-line rounded-xl px-4 py-3 outline-none focus:border-accent w-full mt-1';
@@ -408,7 +543,7 @@ function renderProfile() {
       <label class="text-sm text-slate-400">О себе<textarea id="pAbout" rows="3" maxlength="300" class="${inp}">${esc(u.about || '')}</textarea></label>
       <label class="text-sm text-slate-400">GitHub<input id="pGit" maxlength="60" value="${esc(u.github || '')}" placeholder="например, Delovo1" class="${inp}"></label>
       <label class="text-sm text-slate-400">Способ связи<input id="pCon" maxlength="80" value="${esc(u.contact || '')}" placeholder="например, @telegram" class="${inp}"></label>
-      <label class="flex items-center gap-2 text-sm text-slate-300 cursor-pointer"><input id="pPub" type="checkbox" ${u.profilePublic ? 'checked' : ''}> Профиль виден другим пользователям</label>
+      <label class="flex items-center justify-between gap-3 text-sm text-slate-300 cursor-pointer"><span>Профиль виден другим пользователям</span>${sw('id="pPub"', u.profilePublic, false)}</label>
       <p id="pubHint" class="text-xs text-slate-500 -mt-2">${hintText()}</p>
       <button class="bg-accent text-ink font-bold rounded-xl py-3 hover:brightness-110 transition">Сохранить</button>
     </form>
@@ -431,7 +566,7 @@ function renderProfile() {
     try { await api('/api/password', 'POST', { oldPassword: $('#pwOld').value, newPassword: $('#pwNew').value }); e.target.reset(); toast('Пароль изменён'); } catch (err) { fail(err); }
   };
 }
-
+ 
 /* ============ АДМИН ============ */
 async function renderAdmin() {
   shell(`<div id="adm" class="text-slate-400">Загрузка…</div>`);
@@ -468,7 +603,7 @@ async function renderAdmin() {
     try { await api('/api/admin/users/' + u.id, 'DELETE'); S.tmpPw = null; renderAdmin(); } catch (err) { fail(err); }
   });
 }
-
+ 
 /* ============ ТРЕНИРОВКА: СТАРТ И ЭТАПЫ ============ */
 /** kind: cards | type | match | test (test = сопоставление, письмо и карточки подряд) */
 function startStudy(deck, kind) {
@@ -525,7 +660,7 @@ function header(percent) {
       <span class="text-sm text-slate-400">${left}</span></div>
     ${bar(percent)}<p class="text-slate-500 text-sm mb-6">${esc(S.deck.name)}${inTest() ? ' · тест' : ''}</p>`;
 }
-
+ 
 /* ---------- Карточки: свайпы ---------- */
 function renderStudy() {
   if (S.mode === 'type') return renderType();
@@ -589,14 +724,14 @@ function answer(known) {
     if (!S.queue.length) advance(); else renderStudy();
   }, 320);
 }
-
+ 
 /* ---------- Письмо: впиши английское слово ---------- */
 function renderType() {
   const card = S.queue[0], res = S.checked;
   const fb = !res ? '' : res.ok ? `<p class="text-emerald-400 font-bold mt-4">Верно!</p>`
     : `<p class="text-red-400 mt-4">Правильно: <b class="text-white font-word text-xl">${esc(card.en)}</b></p>`;
   app.innerHTML = header(pct()) + `
-    <div class="bg-accent text-[#0b1030] rounded-[28px] p-6 min-h-[220px] flex items-center justify-center text-center shadow-2xl shadow-black/50 in-new">
+    <div class="bg-accent text-ink rounded-[28px] p-6 min-h-[220px] flex items-center justify-center text-center shadow-2xl shadow-black/50 in-new">
       <span class="font-word font-bold text-3xl sm:text-5xl break-words max-w-full">${esc(card.ru)}</span></div>
     <input id="typeIn" type="text" value="${res ? esc(res.typed) : ''}" ${res ? 'disabled' : ''} placeholder="English" autocomplete="off" autocapitalize="off" spellcheck="false"
       class="mt-5 w-full bg-panel border-2 rounded-xl px-4 py-4 text-lg outline-none ${res ? (res.ok ? 'border-emerald-500' : 'border-red-500') : 'border-line focus:border-accent'}">
@@ -626,7 +761,7 @@ function nextTyped() {
   S.checked = null;
   if (!S.queue.length) advance(); else renderType();
 }
-
+ 
 /* ---------- Сопоставление: до 5 раундов по 6 пар ---------- */
 function startMatch() {
   const w = S.words, rounds = [];
@@ -686,7 +821,7 @@ function pickMatch(side, id) {
     setTimeout(() => { if (!alive()) return; m.bad = null; m.sel = null; S.busy = false; renderMatch(); }, 450);
   }
 }
-
+ 
 /* ---------- Итог ---------- */
 function renderDone() {
   const sc = S.score, line = (n, s) => s.total ? `<li class="flex justify-between gap-6"><span class="text-slate-400">${n}</span><b>${s.ok} из ${s.total}</b></li>` : '';
@@ -708,11 +843,11 @@ function renderDone() {
   $('#again').onclick = () => startStudy(S.deck, S.kind);
   $('#home').onclick = goBack;
 }
-
+ 
 /* ============ ДОБАВЛЕНИЕ СЛОВ (окно) ============ */
 const modal = $('#modal'), inEn = $('#inEn'), inRu = $('#inRu'), inEx = $('#inEx'), hint = t => $('#modalHint').textContent = t;
 const curTopic = () => S.topics.find(t => t.id === S.modalId);
-
+ 
 function openModal(id) {
   S.modalId = id;
   $('#modalTitle').textContent = 'Новые слова: ' + curTopic().name;
@@ -810,7 +945,7 @@ modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
 inEn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); inRu.focus(); } });
 inRu.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWord(); } });
 inEx.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWord(); } });
-
+ 
 /* ============ КЛАВИАТУРА, СВАЙП МЕЖДУ РАЗДЕЛАМИ, ЗАПУСК ============ */
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && S.modalId) return closeModal();
@@ -819,7 +954,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowLeft') answer(false);
   else if (e.key === 'ArrowRight') answer(true);
 });
-
+ 
 let sx = 0, sy = 0, st = 0, swipeOk = false;
 document.addEventListener('touchstart', e => {
   const t = e.touches[0];
@@ -836,10 +971,15 @@ document.addEventListener('touchend', e => {
   const keys = tabKeys(), j = keys.indexOf(S.view) + (dx < 0 ? 1 : -1);
   if (j >= 0 && j < keys.length) goTab(keys[j]);
 }, { passive: true });
-
-window.addEventListener('online', () => { if (S.offline && S.me && tabKeys().includes(S.view) && !S.modalId) boot(); });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+ 
+window.addEventListener('online', () => { if (S.offline && S.me && !isGuest() && tabKeys().includes(S.view) && !S.modalId) retrySync(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me && S.view === 'topics' && !S.modalId) refreshTopics(); });   // вернулись в приложение — обновляем список
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'update') toast('Вышла новая версия. Закройте и откройте приложение, чтобы обновиться.'); });
+}
 boot();
 </script>
 </body>
 </html>
+ 
